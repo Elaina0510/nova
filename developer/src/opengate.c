@@ -32,6 +32,11 @@ static const og_w GC[] = {
     { 0x000fa7fa, 2, {0x02,0x20}, {0x00,0x20} },   /* capture window: 16:9 request -> 4:3 index */
     { 0x002d734a, 2, {0x11,0x28}, {0x09,0x28} },   /* "pro" range 0x89..0x92: key 0x94 -> AAC */
 };
+typedef struct { u32 addr; u8 orig[4]; } og_h;
+static const og_h GH[2] = {
+    { 0x002639b6, {0x10,0xb5,0x1d,0xf0} },          /* rec aspect fallback -> b.w og_rec_aspect_hook */
+    { 0x000f97d4, {0x41,0xf2,0x20,0x01} },          /* disp size (4128,2322) -> b.w og_disp_height_tramp */
+};
 static const og_w G23[] = {                         /* 23.976: key 0x94 -> engine mode 46 (entry 26) */
     { 0x01037c44, 4, {41,0,0,0}, {46,0,0,0} },
     { 0x01037c48, 4, {41,0,0,0}, {46,0,0,0} },
@@ -53,6 +58,14 @@ static void enc_movw(u8 *o, u32 rd, u32 imm)
     u32 h1 = 0xf240u | (((imm >> 11) & 1u) << 10) | ((imm >> 12) & 0xfu), h2 = (((imm >> 8) & 7u) << 12) | (rd << 8) | (imm & 0xffu);
     o[0] = (u8)h1; o[1] = (u8)(h1 >> 8); o[2] = (u8)h2; o[3] = (u8)(h2 >> 8);
 }
+static void enc_bw(u8 *o, u32 from, u32 to, int link)
+{
+    u32 imm = (to & ~1u) - (from + 4u);
+    u32 s = (imm >> 24) & 1u, j1 = ((imm >> 23) & 1u) ^ s ^ 1u, j2 = ((imm >> 22) & 1u) ^ s ^ 1u;
+    u32 h1 = 0xf000u | (s << 10) | ((imm >> 12) & 0x3ffu);
+    u32 h2 = (link ? 0xd000u : 0x9000u) | (j1 << 13) | (j2 << 11) | ((imm >> 1) & 0x7ffu);
+    o[0] = (u8)h1; o[1] = (u8)(h1 >> 8); o[2] = (u8)h2; o[3] = (u8)(h2 >> 8);
+}
 static int fh_ok(void)
 {
     return (og_fh_start & 1u) && og_fh_end > og_fh_start && og_fh_n < 0xfff0u
@@ -68,6 +81,7 @@ static void fh_write(void)                          /* write the six movw from t
 }
 static void restore_all(void)
 {
+    for (u32 i = 0; i < NA(GH); i++) og_put(GH[i].addr, GH[i].orig, 4);
     for (u32 i = 0; i < NA(GC); i++) og_put(GC[i].addr, GC[i].orig, GC[i].n);
     for (u32 i = 0; i < NA(G23); i++) og_put(G23[i].addr, G23[i].orig, G23[i].n);
     for (u32 i = 0; i < 6; i++) og_put(FH_ADDR[i], FH_ORIG[i], 4);
@@ -75,6 +89,31 @@ static void restore_all(void)
     applied = 0; kind = 0;
 }
 static int drive_4kphoto(void) { return (p_peek32(0x01f600c8 + 0x170) & (1u << 25)) || p_call(0x002b19bcu | 1, 0, 0, 0, 0) == 1; }
+static int og_43_active(void)
+{
+    return applied && !drive_4kphoto() && !p_peek8(0x020709b8u + 0x120u)
+        && p_peek8(0x01f600c8u + 0x15cu) == 5 && (p_peek8(0x01f600c8u + 0x1dbu) & 0x7fu) == 0x28u;
+}
+int og_43_active_v13(void)   /* light check for the display-size tramp: same state test, no p_call (task-safe) */
+{
+    return applied && !p_peek8(0x020709b8u + 0x120u)
+        && p_peek8(0x01f600c8u + 0x15cu) == 5 && (p_peek8(0x01f600c8u + 0x1dbu) & 0x7fu) == 0x28u;
+}
+void og_disp_height_tramp(void);
+void og_disp_tramp(void);
+static u32 og_rec_aspect_hook(u32 standby_asp)
+{
+    (void)standby_asp;
+    if (applied && !p_recording() && !p_peek8(0x020709b8u + 0x120u) && p_peek8(0x01f600c8u + 0x15cu) == 5
+        && (p_peek8(0x01f600c8u + 0x1dbu) & 0x7fu) == 0x28u && p_peek8(0x02070870u + 0x12cu) == 0)
+        return 0x123u;   /* standby only, never during record: 4:3 aspect */
+    return ((u32 (*)(void))(0x0028124au | 1u))() ? 0x123u : 0x315u;
+}
+static u32 og_standby_aspect_hook(void) { return og_43_active() ? 0x100u : 0x500u; }
+void og_disp_fix(u32 *res, u32 *asp)
+{
+    if (res[0] == 3840u && og_43_active()) { res[0] = 3328u; res[1] = 2496u; asp[0] = 4u; asp[1] = 3u; }
+}
 
 int og_state(void) { return applied ? OG_43 : OG_OFF; }
 int og_is24(void) { return applied; }
@@ -96,6 +135,7 @@ int og_set(int mode)
     u32 k = og24_allow;
     if (k < 4 || k > 7) return -10;
     if (k >= 6 && !fh_ok()) return -11;
+    for (u32 i = 0; i < NA(GH); i++) if (!og_match(GH[i].addr, GH[i].orig, 4)) return -1;
     for (u32 i = 0; i < NA(GC); i++) if (!og_match(GC[i].addr, GC[i].orig, GC[i].n)) return -1;
     for (u32 i = 0; i < NA(G23); i++) if (!og_match(G23[i].addr, G23[i].orig, G23[i].n)) return -1;
     for (u32 i = 0; i < 6; i++) if (!og_match(FH_ADDR[i], FH_ORIG[i], 4)) return -1;
@@ -107,9 +147,36 @@ int og_set(int mode)
     for (u32 i = 0; i < NA(GC); i++) og_put(GC[i].addr, GC[i].val, GC[i].n);
     if (k >= 6) fh_write();
     applied = 1; kind = (int)k;
+    {
+        u32 targets[2] = { (u32)&og_rec_aspect_hook, (u32)&og_disp_height_tramp };
+                int links[2] = { 0, 0 };
+        u8 b[4];
+        for (u32 i = 0; i < NA(GH); i++) { enc_bw(b, GH[i].addr, targets[i], links[i]); og_put(GH[i].addr, b, 4); }
+    }
     return 0;
 }
 /* re-write the sensor/window instructions from the variables (Ultraviolet toggle, USB tuning); not while recording */
 void og_uv_changed(void) { if (applied && kind >= 6 && !p_recording() && fh_ok()) fh_write(); }
 /* slow loop: never leave case 5 patched in stock 4K Photo */
 int og_fh_poll(void) { if (applied && !p_recording() && drive_4kphoto()) { restore_all(); return 1; } return 0; }
+int og_drive_4kphoto(void) { return drive_4kphoto(); }
+
+/* Refresh movie aspect ([S2+0x64c]/[+0x67c]/[+0x6c6]), LV/capture state, and UI pipeline
+ * on the firmware's UI task so Open Gate takes effect in place without manual dial cycling. */
+static int og_refresh_job(u32 re_qid, u32 a1, u32 a2, u32 a3)
+{
+    (void)a1; (void)a2; (void)a3;
+    if (p_recording()) return -1;
+    if (re_qid && p_peek8(0x01f600c8u + 0x15c) == 5 && p_peek8(0x01f600c8u + 0x1db) == 0x28u
+        && p_peek32(0x0036c134u) == 0x41f0e92du)
+        ((void (*)(u32))(0x0036c134u | 1u))(0x28u);
+    if (p_peek32(0x0036bd3eu) == 0x47f0e92du)
+        ((void (*)(u32))(0x0036bd3eu | 1u))(0x01f556e8u);
+    if (p_peek32(0x002bd114u) == 0xb5102000u)
+        ((void (*)(void))(0x002bd114u | 1u))();
+    return 0;
+}
+void og_refresh(int re_qid)
+{
+    if (!p_recording()) p_ui_call((u32)&og_refresh_job | 1u, re_qid ? 1u : 0u, 0, 0, 0);
+}

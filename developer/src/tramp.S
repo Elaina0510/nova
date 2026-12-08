@@ -56,3 +56,29 @@ touch_tramp:                        @ replaces "bl 0x3700f6" at 0x182408 (task 1
     pop {r4, pc}
     .align 2
 touch_fn: .word 0x3700f7
+
+    .global og_disp_tramp
+    .thumb_func
+og_disp_tramp:                      @ replaces strd r6, r7, [sp] in disp size/aspect helper: r4=res, [sp]=asp
+    strd r6, r7, [sp]
+    push {r0, r1, r2, r3, r4, lr}
+    mov r0, r4
+    add r1, sp, #24
+    bl og_disp_fix
+    pop {r0, r1, r2, r3, r4, pc}
+
+    .global og_disp_height_tramp
+    .thumb_func
+og_disp_height_tramp:               @ replaces movw r1,#0x1020 in disp size helper; skips mov r0,fp (0xf97d8)
+    push {r4, lr}
+    bl og_43_active_v13
+    movw r1, #0x1020
+    cbz r0, 1f
+    movw r0, #0x0c18
+    b 2f
+1:  mov r0, r11
+2:  ldr ip, =0x000f97da
+    orr ip, ip, #1
+    pop {r4, lr}
+    bx ip
+    .align 2
