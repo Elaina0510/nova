@@ -323,7 +323,8 @@ static void shelf_switch(int dir)
 }
 static void load_film(int f)
 {
-    feat_film_loading(); cfg.look = f; feat_apply_look();
+    feat_film_loading(); cfg.look = f;
+    if (menu_is_open()) feat_look_defer(); else feat_apply_look();   /* b28: never apply from the key handler */
     if (f > 0) { int k = 0; for (int i = 0; i < nrecent; i++) if (recent[i] != f && k < 7) recent[k++] = recent[i]; for (int i = k; i > 0; i--) recent[i] = recent[i - 1]; recent[0] = f; nrecent = k + 1; }
 }
 /* screen entry; fresh = 1 when pushed (not returning) */

@@ -36,6 +36,8 @@ extern config cfg;
 extern int film_wb_on, wb_shift_ab, wb_shift_gm;   /* per-film characteristic WB shift + user A/B & G/M fine-tune */
 void feat_init(void);
 void feat_apply_look(void);          /* installs tone record(s) and colour for cfg.look */
+void feat_look_defer(void);          /* b28: set from the menu, applied by NOVA's tick after the hand-back */
+int  feat_look_defer_pending(void);
 void feat_apply_rec_limit(void);
 void feat_tick(u32 now_ms, int menu_open);         /* periodic work */
 /* HUD elements (ovl.c places them; each draws into its own sprite, local coordinates) */

@@ -171,6 +171,9 @@ void feat_apply_look(void)
  * stock default (looks.c), off without a film. Code patches in the still path: installed only after the user loaded a
  * film or touched Grain in this session (never at start-up from NOVA.CFG), removed when the level becomes Off. */
 static int grain_session;
+static int look_pending;                                            /* b28 */
+void feat_look_defer(void) { look_pending = 1; }
+int feat_look_defer_pending(void) { return look_pending; }
 int feat_grain_level(void)
 {
     if (cfg.grain > 0) return cfg.grain - 1;
@@ -1164,6 +1167,7 @@ static char *put_kv(char *p, const char *k, int v) { p = s_cat(p, k); *p++ = '='
 static int cfg_serialize(char *buf)
 {
     char *p = buf; *p = 0; p = s_cat(p, CFG_HEAD);
+    int lut_saved = cfg.lut; if (auto_look) cfg.lut = 0;   /* b28: the V-Log companion LUT is not a user choice */
 #define X(n, lo, hi) p = put_kv(p, #n, cfg.n);
     CFG_ITEMS(X)
     G9P_CFG_ITEMS(X)   /* G9P */
@@ -1175,6 +1179,7 @@ static int cfg_serialize(char *buf)
     for (int i = 0; i < n_base && p < buf + NOVA_SCRATCH - 600; i++) { p = s_cat(p, "lutbase."); p = s_cat(p, base_name[i]); *p++ = '='; *p++ = (char)('0' + base_val[i]); *p++ = '\n'; *p = 0; }   /* card LUT bases */
     p = s9_cfg_save(p);                                                  /* S9: options + My Menu (< 256 bytes) */
     p = s_cat(p, "end\n");
+    cfg.lut = lut_saved;                                                /* b28 */
     return (int)(p - buf);
 }
 static int file_hash(const char *path, u32 *h, int *len)                /* streamed: no second buffer */
@@ -1365,6 +1370,9 @@ void step_max(int id, u32 t0) { extern int menu_is_open(void); u32 d = p_ticks()
 void feat_tick(u32 now, int open)
 {
     g9p_tick(now, open);   /* G9P */
+    /* b28: a film loaded or unloaded from the menu is applied HERE, after the menu let go of the screen; running the
+     * apply inside the key handler killed the menu and the key hook on the GX85. */
+    if (look_pending && !open) { look_pending = 0; feat_apply_look(); }
     { u32 t0 = p_ticks(); feat_autosave_tick(now, open); step_max(1, t0); t0 = p_ticks(); cs_auto_tick(now, open); step_max(2, t0); } vq_trace_tick(now);
     { static u32 key_t; if (nova_raw_keys()) key_t = now ? now : 1;      /* b24: card LUT tables built in the background */
       (void)key_t; if (!open) { u32 t0 = p_ticks(); cube_cache_step(); step_max(3, t0); } }   /* b26: never while a menu is open */
