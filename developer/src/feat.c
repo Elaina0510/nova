@@ -393,6 +393,10 @@ int c24_set(int mode); int c24_state_get(void); void c24_poll(void); int c24_rea
 int sscan_set(u32 hz_x100); void sscan_off(void); void sscan_poll(void);
 void ecm_set(int on, int autoiso_only); void ecm_poll(void);
 static int og_suspended; static u8 og_resume_cnt;
+/* b29: the Creative Video dial code differs per body - the GX85 (this build) reads 0x11, the GX80 value the upstream
+ * code was written against is 0x0d, and 0x12 is M/stills. Every Open Gate mode test uses this one constant; while the
+ * apply gate and the resume test disagreed, Open Gate suspended in stills and never came back on the dial return. */
+#define OG_DM_VIDEO 0x11u
 static void gate_apply(void)
 {
     /* [video-fix 23] one choice: 4:3 24p from the full-height sensor readout, 4128x3096 window (opengate.c) */
@@ -1388,16 +1392,18 @@ void feat_tick(u32 now, int open)
          * don't match (dial away from Video / 4K Photo / non-4K24p / non-4:3) and auto-resume once ready again. */
         if (!p_recording()) {
             int dm = p_peek8(0x01f5d410u);
-            int pre_ok = !c24_state_get() && p_peek8(S_BASE + 0x15c) == 5 && !og_drive_4kphoto()
+            /* b29: in a stills mode the Rec Format / Rec Quality values are only archived settings, so they still read
+             * MP4 / 4K 24p and the 4128-wide readout kept cropping the still preview - the dial has to be part of it. */
+            int pre_ok = dm == OG_DM_VIDEO && !c24_state_get() && p_peek8(S_BASE + 0x15c) == 5 && !og_drive_4kphoto()
                 && (p_peek16(0x01f5d0c8u + 0x34e) & 0xf00) == 0x100u && p_peek8(S_BASE + 0x1db) == 0x28u;
             if (!cfg.open_gate) {
-                if (og_is24()) { og_set(0); if (dm == 0x0d) og_refresh(0); }
+                if (og_is24()) { og_set(0); if (dm == OG_DM_VIDEO) og_refresh(0); }
                 og_suspended = 0; og_resume_cnt = 0;
             } else if (og_is24() && !pre_ok) {
                 og_set(0); og_suspended = 1; og_resume_cnt = 0;
-                if (dm == 0x0d) { og_refresh(0); set_status("Open gate paused (needs MP4 4K 24p & 4:3)"); menu_toast(feat_status(), 2000); }
+                if (dm == OG_DM_VIDEO) { og_refresh(0); set_status("Open gate paused (needs MP4 4K 24p & 4:3)"); menu_toast(feat_status(), 2000); }
             } else if (!og_is24() && og_suspended) {
-                if (dm == 0x0d && pre_ok) {
+                if (dm == OG_DM_VIDEO && pre_ok) {
                     if (++og_resume_cnt >= 2) {
                         og_resume_cnt = 0;
                         if (og_set(1) == 0) { og_suspended = 0; og_refresh(1); set_status("Open gate 4:3 active"); menu_toast(feat_status(), 2000); }
