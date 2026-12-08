@@ -287,6 +287,19 @@ u32 p_ip_calls(void) { return nova_ip_calls; }
 int p_arena_free(void) { return p_peek32(0x03c5b1f4) == 0x18 && !st_recording(); }      /* current memory mode (what memmode_get 0x2b6fca returns) == live view in recording mode */
 /* ---- native UI integration (native.c): calls in the UI task, Cinelike in the camera's own menu, an Fn button for NOVA ---- */
 int p_ui_call(u32 fn, u32 a0, u32 a1, u32 a2, u32 a3) { if (ui_hook_enable() < 0) return -1; return ui_call(fn, a0, a1, a2, a3); }
+/* Reset firmware auto-sleep / LCD power-save timers on NOVA input (v1.3 UI loop 0x000a35e4 -> 0x00345c60 is bypassed while S.open). */
+static void p_psave_poke(u32 now)
+{
+#if NOVA_FW == 13
+    static u32 psave_t;
+    static int psave_t_ok;
+    if (psave_t_ok && (u32)(now - psave_t) < 500u) return;
+    if (p_peek32(0x000a35e4u) != 0xfb3cf2a2u || p_peek16(0x00345c60u) != 0xb570u) return;
+    if (p_ui_call(0x00345c60u | 1u, 0, 0, 0, 0) > 0) { psave_t = now; psave_t_ok = 1; }
+#else
+    (void)now;
+#endif
+}
 static void sleep_ms(u32 ms) { S.heartbeat = 0; disp_alive(); dly_tsk(ms ? ms : 1); }   /* also declared above p_block_flip */
 int p_cinelike(int on)
 {
@@ -501,13 +514,16 @@ static void nova_task(u32 exinf)
         if (nova_boot.stage == NB_RUNNING && now - nova_boot.t_running >= READY_CONFIRM_MS) {   /* stage READY (diagnostics) 10 s after RUNNING */
             nova_boot.stage = NB_READY; nova_boot.t_ready = now; boot_led(NB_READY); }
         boot_led_tick(now);
+        int had_input = 0;
         while (q_tail != q_head) {
             u32 k = q_keys[q_tail % QN]; q_tail++;
+            had_input = 1;
             if (k == 0x80000000u) { menu_open(); dirty = 1; continue; }
             if (k == 0x80000001u) { menu_open_classic(); dirty = 1; continue; }   /* S9: held MENU while the S9 style is on */
             if (k & 0x40000000u) { menu_touch((int)((k >> 12) & 0xfff), (int)(k & 0xfff), (int)((k >> 24) & 3)); dirty = 1; continue; }
             menu_key(k, S.raw_keys); dirty = 1;
         }
+        if (had_input) p_psave_poke(now);
         if (s9_native_poll(now)) { menu_open(); S.open = 1; dirty = 1; }   /* S9: a firmware screen opened from the S9 menu has ended */
         if (S.open && !menu_is_open()) { S.open = 0; }                 /* closed from inside the menu */
         if (!S.open && menu_is_open()) menu_close();                  /* the key hook gave the buttons back (e.g. we were frozen in playback): do not leave a dead menu on screen */
