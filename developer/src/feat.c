@@ -389,6 +389,8 @@ int br_dbg[4];
 /* open gate and full-width 4K (opengate.c, map/open-gate.md): readout row of 4K Photo, engine key, "normal movie" file
  * marking, 4:3 aspect. The sensor window follows the camera's own Aspect Ratio setting, which must match. */
 int og_state(void); int og_set(int mode); int og_is24(void); int og_drive_4kphoto(void); void og_refresh(int re_qid);
+int og_video_ok(void);   /* v14: true only in Creative Video (the S dial shares D_MODE 0x11) */
+u32 og_aspect_want(void); int og_is169(void);   /* v6: this build's open gate aspect (0x100 4:3 / 0x300 16:9), opengate.c */
 int c24_set(int mode); int c24_state_get(void); void c24_poll(void); int c24_reason_get(void); int c24_fix_poll(void);   /* expo.c (map/expo-timing.md, map/video-fix.md) */
 int sscan_set(u32 hz_x100); void sscan_off(void); void sscan_poll(void);
 void ecm_set(int on, int autoiso_only); void ecm_poll(void);
@@ -397,21 +399,32 @@ static int og_suspended; static u8 og_resume_cnt;
  * code was written against is 0x0d, and 0x12 is M/stills. Every Open Gate mode test uses this one constant; while the
  * apply gate and the resume test disagreed, Open Gate suspended in stills and never came back on the dial return. */
 #define OG_DM_VIDEO 0x11u
+/* v9: og24_allow (the open gate kind: 6 = 4:3 24.00p, 8 = 16:9 full width) is derived from the menu value
+ * cfg.open_gate (0 off / 1 4:3 / 2 16:9) instead of being a build constant. Everything that asks "which aspect does
+ * this build need" (og_aspect_want, and so this file's pre_ok, the paused/resume text and og_set's -6) reads it. */
+extern volatile u32 og24_allow; int og_kind_get(void);
+static void og_mode_sync(void) { og24_allow = cfg.open_gate == 2 ? 8u : 6u; }
 static void gate_apply(void)
 {
     /* [video-fix 23] one choice: 4:3 24p from the full-height sensor readout, 4128x3096 window (opengate.c) */
     static const char *const ERR[] = {"", "firmware bytes differ: not applied", "not while recording", "needs Rec Format MP4", "leave 4K Photo drive mode first",
         "", "set the camera's Aspect Ratio to 4:3 first", "set Rec Quality 4K 24p first", "", "switch 4K 24p off first", "disabled (og24_allow)", "window values invalid (og_fh_* / og_win_*)"};
     static char msg[80];
+    og_mode_sync();                                                          /* menu value -> og24_allow (kind 6 / 8) */
     int want = cfg.open_gate ? 1 : 0, cur = og_state();
+    if (want && og_is24() && cur == want && og_kind_get() != (int)og24_allow) { og_set(0); cur = 0; }   /* 4:3 <-> 16:9 */
     if (!want) { og_suspended = 0; og_resume_cnt = 0; }
     if (cur == want) { if (!want) set_status("Open gate off"); return; }
     int r = og_set(want);
-    if (r < 0) { og_suspended = 0; og_resume_cnt = 0; msg[0] = 0; char *q = s_cat(msg, tr("Open gate: ")); s_cat(q, ERR[-r <= 11 && ERR[-r][0] ? -r : 1]); cfg.open_gate = cur; set_status(msg); return; }
+    if (r < 0) { og_suspended = 0; og_resume_cnt = 0; msg[0] = 0; char *q = s_cat(msg, tr("Open gate: "));
+        if (r == -6) s_cat(q, og_aspect_want() == 0x300u ? "set the camera's Aspect Ratio to 16:9 first" : "set the camera's Aspect Ratio to 4:3 first");
+        else s_cat(q, ERR[-r <= 11 && ERR[-r][0] ? -r : 1]);
+        cfg.open_gate = 0; set_status(msg); return; }
     og_suspended = 0; og_resume_cnt = 0;
     og_refresh(want);
     extern int og_is24c(void);
-    set_status(!cfg.open_gate ? "Open gate off" : og_is24c() ? "Open gate 4:3 24.00p on" : "Open gate 4:3 23.98p on");
+    set_status(!cfg.open_gate ? "Open gate off" : og_is169() ? "Open gate 16:9 full width on"
+             : og_is24c() ? "Open gate 4:3 24.00p on" : "Open gate 4:3 23.98p on");
 }
 /* 4K 24p (expo.c): 1 = 24.00p stock crop, 2 = 23.98p full width, 3 = 24.00p full width. Mutually exclusive with open gate
  * (the full-width modes re-point the same readout row id 0x0d) and with the hidden-quality override (both select qids). */
@@ -1392,21 +1405,27 @@ void feat_tick(u32 now, int open)
          * don't match (dial away from Video / 4K Photo / non-4K24p / non-4:3) and auto-resume once ready again. */
         if (!p_recording()) {
             int dm = p_peek8(0x01f5d410u);
+            og_mode_sync();
+            { extern void og_dial_changed(int dm); og_dial_changed(dm); }   /* v13: 16:9 sensor window only in Creative Video */
             /* b29: in a stills mode the Rec Format / Rec Quality values are only archived settings, so they still read
              * MP4 / 4K 24p and the 4128-wide readout kept cropping the still preview - the dial has to be part of it. */
-            int pre_ok = dm == OG_DM_VIDEO && !c24_state_get() && p_peek8(S_BASE + 0x15c) == 5 && !og_drive_4kphoto()
-                && (p_peek16(0x01f5d0c8u + 0x34e) & 0xf00) == 0x100u && p_peek8(S_BASE + 0x1db) == 0x28u;
+            /* v11: the 16:9 kind (og_aspect_want() == 0) writes its own window/request and keeps the camera's capture
+             * key, so it does not depend on the dial: Open Gate now stays up across a stills dial sweep instead of
+             * being torn down and re-applied two ticks later. The display tramp and the rec-aspect hook stay dial-gated
+             * in opengate.c, so the stills preview, the photographs and the LV frame are untouched. */
+            int pre_ok = (og_video_ok() || !og_aspect_want()) && !c24_state_get() && p_peek8(S_BASE + 0x15c) == 5 && !og_drive_4kphoto()
+                && (!og_aspect_want() || (p_peek16(0x01f5d0c8u + 0x34e) & 0xf00u) == og_aspect_want()) && p_peek8(S_BASE + 0x1db) == 0x28u;
             if (!cfg.open_gate) {
-                if (og_is24()) { og_set(0); if (dm == OG_DM_VIDEO) og_refresh(0); }
+                if (og_is24()) { og_set(0); if (og_video_ok()) og_refresh(0); }
                 og_suspended = 0; og_resume_cnt = 0;
             } else if (og_is24() && !pre_ok) {
                 og_set(0); og_suspended = 1; og_resume_cnt = 0;
-                if (dm == OG_DM_VIDEO) { og_refresh(0); set_status("Open gate paused (needs MP4 4K 24p & 4:3)"); menu_toast(feat_status(), 2000); }
+                if (og_video_ok()) { og_refresh(0); set_status(og_aspect_want() == 0x300u ? "Open gate paused (needs MP4 4K 24p & 16:9)" : "Open gate paused (needs MP4 4K 24p & 4:3)"); menu_toast(feat_status(), 2000); }
             } else if (!og_is24() && og_suspended) {
-                if (dm == OG_DM_VIDEO && pre_ok) {
+                if (og_video_ok() && pre_ok) {
                     if (++og_resume_cnt >= 2) {
                         og_resume_cnt = 0;
-                        if (og_set(1) == 0) { og_suspended = 0; og_refresh(1); set_status("Open gate 4:3 active"); menu_toast(feat_status(), 2000); }
+                        if (og_set(1) == 0) { og_suspended = 0; og_refresh(1); set_status(og_is169() ? "Open gate 16:9 full width active" : "Open gate 4:3 active"); menu_toast(feat_status(), 2000); }
                     }
                 } else og_resume_cnt = 0;
             } else if (c24_state_get()) { og_suspended = 0; cfg.open_gate = 0; }

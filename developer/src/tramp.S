@@ -71,7 +71,12 @@ og_disp_tramp:                      @ replaces strd r6, r7, [sp] in disp size/as
     .thumb_func
 og_disp_height_tramp:               @ replaces movw r1,#0x1020 in disp size helper; skips mov r0,fp (0xf97d8)
     push {r4, lr}
-    bl og_43_active_v13
+    bl og_disp_kind169              @ v6: kind 8 (16:9 full width) -> (4592, 2584)
+    cbz r0, 3f
+    movw r1, #0x11f0
+    movw r0, #0x0a18
+    b 2f
+3:  bl og_43_active_v13
     movw r1, #0x1020
     cbz r0, 1f
     movw r0, #0x0c18

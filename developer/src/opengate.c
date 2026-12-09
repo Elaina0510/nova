@@ -48,8 +48,17 @@ static const u8 FH_ORIG[6][4] = { {0x40,0xf2,0xa1,0x10}, {0x40,0xf6,0x55,0x40}, 
                                   {0x41,0xf2,0xf0,0x17}, {0x40,0xf6,0x78,0x50} };
 #define NA(a) (sizeof (a) / sizeof (a)[0])
 
-volatile u32 og24_allow = 6;
+volatile u32 og24_allow = 8;
 volatile u32 og_fh_start = 0x23, og_fh_end = 0xde3, og_fh_n = 0xdce, og_win_w = 4128, og_win_h = 3096;
+/* v6 (b36): kind 8 = 16:9 full width from the stock 4K-Photo readout row (sensor mode 1, sub-table untouched). The
+ * row window stays the camera's own 4K-Photo window (417..3157, N 2758 = ~2741 rows, 4592 wide), the capture request
+ * is 4592x2584 (285 Mpx/s at 24p, inside the 307 clean line that killed the 4:3 4592x3448 attempt at 380). The request
+ * therefore crops 2584 rows out of a stock-height readout: no GUESSed sub-table heights (that is what v1/v2 died on). */
+/* v8: the v7 run read the camera's own 4K-Photo window (417..3157, ~2741 rows) and asked for 2584 rows out of it; the
+ * capture filled the frame from above that content and left black at the bottom. Take the 4:3 open-gate row window
+ * instead (35..3555, N 3534 - the geometry that reads clean at 24p and whose picture is framed correctly) and only
+ * shrink the request to 16:9: the pipeline then crops 2584 rows out of the full-height readout. */
+volatile u32 og169_w = 4592, og169_h = 2584, og169_first = 0x23, og169_last = 0xde3, og169_n = 0xdce;
 int og_uv;
 static int applied, kind;
 
@@ -71,11 +80,35 @@ static int fh_ok(void)
     return (og_fh_start & 1u) && og_fh_end > og_fh_start && og_fh_n < 0xfff0u
         && og_win_w >= 2000u && og_win_w <= 4592u && og_win_h >= 1500u && og_win_h <= 3448u && !(og_win_w & 1u) && !(og_win_h & 1u);
 }
+/* v13: v12 keyed the request height on the dial, which fixed P but not the other stills dials (M, A and the rest showed
+ * the same squeezed live view): the stills live view is not derived from our request at all, it draws the sensor window
+ * we patched into driver case 5. So the whole six-instruction window goes back to the camera's own values whenever the
+ * dial is not Creative Video (0x11), and is written again on the way back. Everything else Open Gate writes - the readout
+ * row re-point, sensor mode 1, the capture key, the display/aspect hooks - stays applied, so there is no tear-down and no
+ * two-tick wait. */
+/* v14: the S dial reads 0x11 in D_MODE (0x01f5d410) exactly like Creative Video does, so "dial == 0x11" kept the 16:9
+ * window up in S and squeezed its live view. The Creative-Video capability record tells them apart: 0x01f56a58 byte 2 is
+ * 1 for Creative-Video records only (expo.c uses the same byte to qualify Synchro Scan). */
+/* v15: only the Creative-Video record flag is left. D_MODE can never be part of the test: it carries the exposure mode
+ *(0x0b P / 0x10 A / 0x11 S / 0x12 M), so a video dial in Auto/A/M read something else and lost the window (owner test:
+ * video Auto/M/Av showed 4:3 while video S was wide). Stills records do not carry this flag - proven by the stills S
+ * dial (which also reads D_MODE 0x11) being fine once the flag test came in. */
+static int og_video_dial(void) { return p_peek8(0x01f56a58u + 2) == 1; }
+int og_video_ok(void) { return og_video_dial(); }
+static int og169_video = 1;
+static int og169_ok(void)                           /* the kind-8 geometry has to be sane before anything is written */
+{
+    return (og169_first & 1u) && og169_last > og169_first && og169_n < 0xfff0u
+        && og169_last - og169_first + 1u >= og169_h && og169_n >= og169_h
+        && og169_w >= 2000u && og169_w <= 4592u && og169_h >= 1500u && og169_h <= 3448u && !(og169_w & 1u) && !(og169_h & 1u);
+}
 static void fh_write(void)                          /* write the six movw from the current variables */
 {
-    u32 v[6] = { og_uv ? og_fh_start - 1u : og_fh_start, og_fh_end, og_fh_n - 1u, og_fh_n, og_win_w, og_win_h }; u8 b[4];
+    u32 w = og_win_w, h = og_win_h, s = og_fh_start, e = og_fh_end, n = og_fh_n;
+    if (kind == 8) { w = og169_w; h = og169_h; s = og169_first; e = og169_last; n = og169_n; }
+    u32 v[6] = { og_uv ? s - 1u : s, e, n - 1u, n, w, h }; u8 b[4];
     for (u32 i = 0; i < 6; i++) {
-        if (i >= 4 && og_win_w == 4592u && og_win_h == 3448u) { og_put(FH_ADDR[i], FH_ORIG[i], 4); continue; }   /* stock full request */
+        if (i >= 4 && w == 4592u && h == 3448u) { og_put(FH_ADDR[i], FH_ORIG[i], 4); continue; }   /* stock full request */
         enc_movw(b, FH_RD[i], v[i]); og_put(FH_ADDR[i], b, 4);
     }
 }
@@ -86,7 +119,7 @@ static void restore_all(void)
     for (u32 i = 0; i < NA(G23); i++) og_put(G23[i].addr, G23[i].orig, G23[i].n);
     for (u32 i = 0; i < 6; i++) og_put(FH_ADDR[i], FH_ORIG[i], 4);
     c24_fw_raw(0, 0);
-    applied = 0; kind = 0;
+    applied = 0; kind = 0; og169_video = 1;
 }
 static int drive_4kphoto(void) { return (p_peek32(0x01f600c8 + 0x170) & (1u << 25)) || p_call(0x002b19bcu | 1, 0, 0, 0, 0) == 1; }
 static int og_43_active(void)
@@ -104,6 +137,7 @@ void og_disp_tramp(void);
 static u32 og_rec_aspect_hook(u32 standby_asp)
 {
     (void)standby_asp;
+    if (applied && kind == 8 && og_video_dial()) return 0x315u;   /* 16:9 full width: standby and recording */
     if (applied && !p_recording() && !p_peek8(0x020709b8u + 0x120u) && p_peek8(0x01f600c8u + 0x15cu) == 5
         && (p_peek8(0x01f600c8u + 0x1dbu) & 0x7fu) == 0x28u && p_peek8(0x02070870u + 0x12cu) == 0)
         return 0x123u;   /* standby only, never during record: 4:3 aspect */
@@ -112,7 +146,19 @@ static u32 og_rec_aspect_hook(u32 standby_asp)
 static u32 og_standby_aspect_hook(void) { return og_43_active() ? 0x100u : 0x500u; }
 void og_disp_fix(u32 *res, u32 *asp)
 {
-    if (res[0] == 3840u && og_43_active()) { res[0] = 3328u; res[1] = 2496u; asp[0] = 4u; asp[1] = 3u; }
+    if (res[0] == 3840u && kind != 8 && og_43_active()) { res[0] = 3328u; res[1] = 2496u; asp[0] = 4u; asp[1] = 3u; }
+}
+
+/* Which still Aspect Ratio this build's open gate needs: 0x100 = 4:3 (the kind-6 line, 4128x3096), 0 = none. The 16:9
+ * kind never reads the still aspect - it writes its own sensor window and request and keeps the camera's 4K 24p capture
+ * key - so asking for Aspect Ratio 16:9 (as the full-width path of c24_set does) is not needed here. */
+u32 og_aspect_want(void) { return og24_allow >= 8 ? 0u : 0x100u; }
+int og_is169(void) { return applied && kind == 8; }
+int og_kind_get(void) { return kind; }   /* feat.c compares it with og24_allow to notice a 4:3 <-> 16:9 switch */
+int og_disp_kind169(void)   /* light check for the display-size tramp: same limiting state test, no p_call */
+{
+    return applied && kind == 8 && og_video_dial() && !p_peek8(0x020709b8u + 0x120u)
+        && p_peek8(0x01f600c8u + 0x15cu) == 5 && (p_peek8(0x01f600c8u + 0x1dbu) & 0x7fu) == 0x28u;
 }
 
 int og_state(void) { return applied ? OG_43 : OG_OFF; }
@@ -129,24 +175,29 @@ int og_set(int mode)
     if (p_recording()) return -2;
     if (p_peek8(0x01f600c8 + 0x15c) != 5) return -3;                       /* Rec Format MP4 */
     if (drive_4kphoto()) return -4;                                          /* case 5 belongs to 4K Photo then */
-    if ((p_peek16(0x01f5d0c8 + 0x34e) & 0xf00) != 0x100u) return -6;        /* still Aspect Ratio 4:3 */
+    if (og_aspect_want() && (p_peek16(0x01f5d0c8 + 0x34e) & 0xf00u) != og_aspect_want()) return -6;   /* v10: 0 = any aspect */
     if (p_peek8(0x01f600c8 + 0x1db) != 0x28) return -7;                     /* Rec Quality 4K 24p */
     if (c24_state_get()) return -9;
     u32 k = og24_allow;
-    if (k < 4 || k > 7) return -10;
-    if (k >= 6 && !fh_ok()) return -11;
+    if (k < 4 || k > 8) return -10;
+    if (k == 8) { if (!og169_ok()) return -11; } else if (k >= 6 && !fh_ok()) return -11;
     for (u32 i = 0; i < NA(GH); i++) if (!og_match(GH[i].addr, GH[i].orig, 4)) return -1;
     for (u32 i = 0; i < NA(GC); i++) if (!og_match(GC[i].addr, GC[i].orig, GC[i].n)) return -1;
     for (u32 i = 0; i < NA(G23); i++) if (!og_match(G23[i].addr, G23[i].orig, G23[i].n)) return -1;
     for (u32 i = 0; i < 6; i++) if (!og_match(FH_ADDR[i], FH_ORIG[i], 4)) return -1;
-    c24_full = k >= 6;
-    int r = c24_fw_raw(1, k == 4 || k == 6);
+    kind = (int)k;
+    c24_full = k == 8 ? 2 : k >= 6 ? 1 : 0;   /* 8: sensor mode 1 but the stock-height sub-table (no GUESSed heights) */
+    int r = c24_fw_raw(1, k == 4 || k == 6);   /* v7: kind 8 keeps the camera's 23.98p record, no 24.000 relabel */
     c24_full = 0;
-    if (r < 0) return r == -9 ? -9 : -1;
+    if (r < 0) { kind = 0; return r == -9 ? -9 : -1; }
     if (k == 5 || k == 7) for (u32 i = 0; i < NA(G23); i++) og_put(G23[i].addr, G23[i].val, G23[i].n);
-    for (u32 i = 0; i < NA(GC); i++) og_put(GC[i].addr, GC[i].val, GC[i].n);
+    /* v7: kind 8 writes NO GC entry at all. GC[0] swaps qid 0x28 onto key 0x94 (the firmware's 3328x2496 4:3 24.00p
+     * key) and GC[1]/GC[2]/GC[3] belong to that key (4:3 movie aspect, 16:9->4:3 window index, AAC range). Leaving
+     * the capture key at the camera's own 4K 24p key 0x79 is what makes the recorded file 3840x2160 16:9 - with GC[0]
+     * in place the preview was wide but the file came out 4:3 (owner test, v6). */
+    if (k != 8) for (u32 i = 0; i < NA(GC); i++) og_put(GC[i].addr, GC[i].val, GC[i].n);
     if (k >= 6) fh_write();
-    applied = 1; kind = (int)k;
+    applied = 1;
     {
         u32 targets[2] = { (u32)&og_rec_aspect_hook, (u32)&og_disp_height_tramp };
                 int links[2] = { 0, 0 };
@@ -155,8 +206,20 @@ int og_set(int mode)
     }
     return 0;
 }
+/* v13: feat.c calls this from the slow loop. In a stills dial the sensor window goes back to the camera's own bytes
+ * (so every stills live view - P, M, A, whatever - is the stock path, no stretch); back in Creative Video it is written
+ * from our variables again. */
+void og_dial_changed(int dm)
+{
+    (void)dm;
+    if (!applied || kind != 8 || p_recording()) return;
+    int v = og_video_dial();
+    if (v == og169_video) return;
+    og169_video = v;
+    if (v) fh_write(); else for (u32 i = 0; i < 6; i++) og_put(FH_ADDR[i], FH_ORIG[i], 4);
+}
 /* re-write the sensor/window instructions from the variables (Ultraviolet toggle, USB tuning); not while recording */
-void og_uv_changed(void) { if (applied && kind >= 6 && !p_recording() && fh_ok()) fh_write(); }
+void og_uv_changed(void) { if (applied && kind >= 6 && !p_recording() && (kind == 8 ? (og169_video && og169_ok()) : fh_ok())) fh_write(); }
 /* slow loop: never leave case 5 patched in stock 4K Photo */
 int og_fh_poll(void) { if (applied && !p_recording() && drive_4kphoto()) { restore_all(); return 1; } return 0; }
 int og_drive_4kphoto(void) { return drive_4kphoto(); }
