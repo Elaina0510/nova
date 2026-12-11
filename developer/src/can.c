@@ -65,7 +65,16 @@ static slot slot0; static slot *slotp[SLOTS] = { &slot0 }; static int nslots = 1
 static u32 clock_, frame_no;
 void can_lease(int on)
 {
-    if (on && !leased) { leased = (slot *)p_lease((SLOTS - 1) * sizeof(slot)); if (leased) { for (int i = 1; i < SLOTS; i++) { slotp[i] = &leased[i - 1]; slotp[i]->film = -999; slotp[i]->used = 0; slotp[i]->mark = 0; } nslots = SLOTS; } }
+    if (on && !leased) {
+        for (int k = SLOTS - 1; k >= 1; k--) {
+            leased = (slot *)p_lease((u32)k * sizeof(slot));
+            if (leased) {
+                for (int i = 1; i <= k; i++) { slotp[i] = &leased[i - 1]; slotp[i]->film = -999; slotp[i]->used = 0; slotp[i]->mark = 0; }
+                nslots = k + 1;
+                break;
+            }
+        }
+    }
     if (!on && leased) { nslots = 1; for (int i = 1; i < SLOTS; i++) slotp[i] = 0; p_unlease(leased); leased = 0; if (cur && cur != &slot0) cur = 0; }
 }
 int can_slots(void) { return nslots; }

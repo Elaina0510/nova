@@ -24,6 +24,9 @@ u32  g9g_work_bytes(void);
 /* one band: dst = src + grain (luma). src may equal dst. Noise rows/cols indexed from the band's origin with seed.
  * Returns 0, or <0 for invalid arguments (nothing written). */
 int  g9g_band(const u8 *src, u8 *dst, u32 w, u32 h, u32 stride, int level, int cls, u32 seed);
+/* same as g9g_band but downsamples the noise plane by `step` (1 = native, 2 = half, 4 = quarter resolution).
+ * Coarser/blockier film grain; ~step^2 fewer pixels computed (step=2 -> ~4x faster). */
+int  g9g_band_step(const u8 *src, u8 *dst, u32 w, u32 h, u32 stride, int level, int cls, u32 seed, u32 step);
 /* the raw noise value (before the kernel) at noise coordinates (x + 1, y + 1) of image pixel (x, y) - for references */
 u32  g9g_noise_index(u32 seed, u32 nx, u32 ny);      /* 0..1023 index into the Gaussian table */
 void g9g_gauss_table(int sigma, u8 *t1024);
@@ -35,6 +38,8 @@ void g9g_hook_off(void);                             /* exact restore of 0xe3b52
 int  g9g_hook_on(void);
 int  nova_g9_blend(u32 *rq);
 extern volatile u32 nova_g9_cfg;                     /* 0 off, 0x80000000 | level */
+extern volatile u32 nova_g9_step;
+void g9g_stat_flush(void);                 /* b42: write a:\\G9STAT.BIN from the idle loop (needs a G9STAT marker) */                    /* grain resolution step: 1 native, 2 half, 4 quarter */
 /* [0] calls [1] bands with G9 grain [2] shots skipped: burst/backlog [3] skipped: native effect (not forced)
  * [4] bands refused (bad request) [5] last band ms [6] shots seen [7] last cls | level << 8 [8] last band seed */
 extern volatile u32 nova_g9_stats[9];

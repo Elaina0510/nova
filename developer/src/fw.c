@@ -25,7 +25,7 @@ void pages_init(void);
 #define KEY_SITE 0x1651da
 #define FW_REDRAW 0x002bd114u                  /* night 4: UI redraw request (menu handler tail), used at the hand-back */
 #define KEY_SCAN 0x164f82
-typedef struct { u32 magic, version, task_id, loops, frames, keys_seen, hook_ok, heartbeat, open, last_draw_ms, last_present_ms, err, raw_keys, scans, t_draw, t_present, t_flush, bands_sent, front, raw_keys_boot; } nova_state;
+typedef struct { u32 magic, version, task_id, loops, frames, keys_seen, hook_ok, heartbeat, open, last_draw_ms, last_present_ms, err, raw_keys, scans, t_draw, t_present, t_flush, bands_sent, front, raw_keys_boot, card_reads, bands_kept; } nova_state;
 #define S nova_S                           /* one unambiguous symbol name for the PC tools */
 static nova_state S;                       /* also read by the PC tools through the symbol file */
 nova_state *const nova_state_ptr = &S;
@@ -127,7 +127,19 @@ int p_file_write(const char *path, const void *src, u32 len)
 }
 int p_file_remove(const char *path) { if (!nova_fs_ok()) return -1; return ((int (*)(const char *))(0x2da8a6u | 1))(path) == 0 ? 0 : -1; }   /* fs_remove (map/system-api.md 4.3) */
 int p_fopen(const char *path) { if (!nova_fs_ok()) return -1; if (g_stream_open) { fs_close(&g_stream); g_stream_open = 0; } if (fs_open(&g_stream, path, 2, 0)) return -1; g_stream_open = 1; return 0; }
-int p_fread(void *dst, u32 len) { S.heartbeat = 0; disp_alive(); return g_stream_open ? fs_read(&g_stream, dst, len) : -1; }   /* long reads must not look like a dead task to the key hook */
+int p_file_write_all(const char *path, const void *src, u32 len)          /* b29b: fs_write is not guaranteed to take
+                                                                             * the whole buffer; 2048-byte steps keep every call
+                                                                             * inside one cluster and never look like a dead task */
+{
+    if (!nova_fs_ok()) return -1;
+    S.heartbeat = 0; disp_alive();
+    fs_file f; if (fs_open(&f, path, 1, 1)) return -1;
+    u32 off = 0;
+    while (off < len) { u32 want = len - off > 2048 ? 2048 : len - off;
+        int n = fs_write(&f, (const u8 *)src + off, want); if (n <= 0) break; off += (u32)n; S.heartbeat = 0; disp_alive(); }
+    fs_close(&f); S.heartbeat = 0; return (int)off;
+}
+int p_fread(void *dst, u32 len) { S.heartbeat = 0; disp_alive(); S.card_reads++; return g_stream_open ? fs_read(&g_stream, dst, len) : -1; }   /* long reads must not look like a dead task to the key hook */
 void p_fclose(void) { if (g_stream_open) { fs_close(&g_stream); g_stream_open = 0; } }
 /* fs_seek 0x317902: s64 (fs_file *, int unused, s64 off, int whence) -> new position, or r0 0x8000000d (map/system-api.md 4.2) */
 int p_fseek(u32 off)
@@ -157,7 +169,7 @@ void *p_lease(u32 size)
     if (lease_p || st_recording()) { nova_lease_stats[1]++; return 0; }
     if (p_call(0x33c68u | 1, 3, (u32)r, 0, 0) != 0) { nova_lease_stats[1]++; return 0; }
     nova_lease_stats[3] = r[2];
-    if (r[2] < size + 0x20000u) { nova_lease_stats[1]++; return 0; }
+    if (r[2] < size + 0x8000u) { nova_lease_stats[1]++; return 0; }
     if (p_call(0x2ea1cu | 1, 3, size, (u32)&p, 0) != 0 || !p) { nova_lease_stats[1]++; return 0; }
     lease_p = p; lease_n = size; nova_lease_stats[0]++; return p;
 }
@@ -367,7 +379,7 @@ void p_state_text(int what, char *d)
 static u32 band[SCR_W * BAND_H] __attribute__((aligned(64)));   /* 138 KiB: the menu's band buffer; lent to HUD sprites while the menu is closed (ovl.c) */
 u32 *nova_band(u32 *len) { *len = sizeof band; return band; }
 void *p_scratch(u32 *len) { ovl_band_claim(); *len = sizeof band; return band; }
-static void osd_flush(u32 fb, int y0, int h) { for (int y = y0; y < y0 + h; y++) dcache_clean((void *)(fb + (u32)y * OSD_STRIDE), SCR_W * 4); }
+static __attribute__((noinline)) void osd_flush(u32 fb, int y0, int h) { for (int y = y0; y < y0 + h; y++) dcache_clean((void *)(fb + (u32)y * OSD_STRIDE), SCR_W * 4); }
 /* the buffer the LCD shows now (map/ui-osd-drawing.md): 0 if the firmware structures do not look as expected */
 static u32 osd_front(void)
 {
@@ -386,7 +398,14 @@ static void render(void)
     if (!front && disp_installed()) return;                              /* not owned (open refused / being handed back): draw nothing */
     ovl_band_claim();
     if (!front || front != hash_front) hash_valid = 0;
+    extern int menu_prewarm(void) __attribute__((weak));
+    int dirty = menu_dirty_top(), bands_kept = 0;                        /* b31: rows above this still hold the last frame */
+    if (!dirty && menu_prewarm && menu_prewarm()) {                      /* warm Chinese string/glyph cache offscreen so front updates all at once */
+        for (int y0 = 0; y0 < SCR_H; y0 += BAND_H) { g_band(band, y0, BAND_H); menu_draw(); }
+    }
+    u32 dirty_mask = 0;
     for (int y0 = 0, i = 0; y0 < SCR_H; y0 += BAND_H, i++) {
+        if (y0 + BAND_H <= dirty) { bands_kept++; continue; }            /* nothing there changed: keep the pixels, and band_hash[i] keeps describing them */
         t0 = sys_ticks();
         g_band(band, y0, BAND_H);
         menu_draw();
@@ -395,13 +414,22 @@ static void render(void)
         if (front) { disp_alive(); if (disp_front() != front) { hash_valid = 0; return; } }   /* handed back meanwhile (dead-man / watchdog): stop writing at once */
         band_hash[i] = hs; sent++; t0 = sys_ticks();
         if (front) g_present((u32 *)front, 0, OSD_STRIDE, 0); else g_present((u32 *)OSD0, (u32 *)OSD1, OSD_STRIDE, 0);
-        tp += sys_ticks() - t0; t0 = sys_ticks();
-        if (front) osd_flush(front, y0, BAND_H); else { osd_flush(OSD0, y0, BAND_H); osd_flush(OSD1, y0, BAND_H); }
-        tf += sys_ticks() - t0;
+        tp += sys_ticks() - t0;
+        dirty_mask |= 1u << i;
+    }
+    if (dirty_mask) {
+        t0 = sys_ticks();
+        for (int y0 = 0, i = 0; y0 < SCR_H; y0 += BAND_H, i++) {
+            if (!(dirty_mask & (1u << i))) continue;
+            if (front) osd_flush(front, y0, BAND_H); else { osd_flush(OSD0, y0, BAND_H); osd_flush(OSD1, y0, BAND_H); }
+        }
+        tf = sys_ticks() - t0;
     }
     hash_front = front; hash_valid = front != 0;
     nova_diag.renders++; { u32 d = sys_ticks() - tr0; if (d > nova_diag.render_ms_max) nova_diag.render_ms_max = d; }
-    S.frames++; S.t_draw = td; S.t_present = tp; S.t_flush = tf; S.bands_sent = sent; S.front = front;
+    S.frames++; S.t_draw = td; S.t_present = tp; S.t_flush = tf; S.bands_sent = sent; S.front = front; S.bands_kept = bands_kept;
+    extern void cn_frame_end(void) __attribute__((weak));
+    if (cn_frame_end) cn_frame_end();
 }
 
 static int file_load(const char *path, u8 *dst, u32 max)
@@ -514,14 +542,20 @@ static void nova_task(u32 exinf)
         if (nova_boot.stage == NB_RUNNING && now - nova_boot.t_running >= READY_CONFIRM_MS) {   /* stage READY (diagnostics) 10 s after RUNNING */
             nova_boot.stage = NB_READY; nova_boot.t_ready = now; boot_led(NB_READY); }
         boot_led_tick(now);
-        int had_input = 0;
+        int had_input = 0, nk = 0;
         while (q_tail != q_head) {
             u32 k = q_keys[q_tail % QN]; q_tail++;
             had_input = 1;
             if (k == 0x80000000u) { menu_open(); dirty = 1; continue; }
             if (k == 0x80000001u) { menu_open_classic(); dirty = 1; continue; }   /* S9: held MENU while the S9 style is on */
             if (k & 0x40000000u) { menu_touch((int)((k >> 12) & 0xfff), (int)(k & 0xfff), (int)((k >> 24) & 3)); dirty = 1; continue; }
-            menu_key(k, S.raw_keys); dirty = 1;
+            /* b33: one move per frame. Draining the whole queue made a held dial advance the list by several rows in a
+             * single frame, and every one of those rows had to be laid out and its glyphs fetched from the card -- the
+             * frame then cost three times the SD latency of one row and the motion still stuttered. The keys that are
+             * not taken yet stay in the queue (q_tail is given back), so a held dial scrolls at the rate the card can
+             * actually feed, one row per frame, instead of jumping and freezing. */
+            if (nk) { q_tail--; break; }
+            menu_key(k, S.raw_keys); dirty = 1; nk = 1;
         }
         if (had_input) p_psave_poke(now);
         if (s9_native_poll(now)) { menu_open(); S.open = 1; dirty = 1; }   /* S9: a firmware screen opened from the S9 menu has ended */
@@ -560,9 +594,12 @@ static void nova_task(u32 exinf)
                 { extern void step_max(int, u32); u32 tr = sys_ticks(); menu_tick(now); render(); step_max(0, tr); } last_draw = now; dirty = 0; S.last_draw_ms = sys_ticks() - now;
                 if (!first_done) { first_done = 1; u32 d = sys_ticks() - now; nova_diag.first_ms_last = d; if (d > nova_diag.first_ms_max) nova_diag.first_ms_max = d; diag(EV_FIRST_FRAME, d); }
             }
-            was_open = 1; dly_tsk(16);
+            was_open = 1;
+            if (menu_animating()) { int rem = 16 - (int)(sys_ticks() - now); dly_tsk(rem > 1 ? (u32)rem : 1u); }
+            else dly_tsk(16);
         } else {
             if (!disp_owned()) ovl_tick(now);                           /* HUD elements once the screen is the firmware's again */
+            { extern void g9g_stat_flush(void); g9g_stat_flush(); }   /* b42: G9STAT.BIN, only when the grain ran and the card is free */
             dly_tsk(30);
         }
     }

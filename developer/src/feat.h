@@ -52,6 +52,13 @@ void feat_lut_select(int lut1);               /* 1-based, 0 = off; applies the b
 int  feat_lut_base(int idx); int feat_lut_is_card(int idx); void feat_lut_set_base(int idx, int vlog);
 int  feat_lut_hw_table(int idx, u8 *dst);     /* the table before opacity, base composed in */
 int  feat_lut_preview(int idx, u8 *dst);      /* at the current opacity; returns the base (1 V-Log) or -1 */
+/* favourites (film shelf "FAVORITES" tab and Live LUT "Favourites" category): persisted in NOVA.CFG */
+int  fav_film(int idx); void fav_film_toggle(int idx);      /* idx = 1-based look index (1..look_count()) */
+int  fav_lut(int lutidx); void fav_lut_toggle(int lutidx);  /* lutidx = 0-based index into lut_name[] */
+int  fav_lut_count(void);
+#define MAX_LUT_FAV 48
+/* recently loaded films: persisted in NOVA.CFG so the RECENT shelf survives a power cycle */
+int  feat_recent_count(void); int feat_recent_get(int i); void feat_recent_add(int f); void feat_recent_touch(void);
 void feat_film_loading(void);
 const u8 *feat_vlog_preview(void);           /* 256 entries: chart code -> V-Log record output (preview only) */                 /* the shelf is about to load a film */
 void feat_screenshot(void);          /* NOVA_TEST build only */
