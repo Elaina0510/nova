@@ -23,6 +23,7 @@ void menu_draw(void);                                  /* renders the current ba
 void menu_toast(const char *msg, u32 ms);
 void menu_goto_tab(int t);
 int  menu_compact(void);                                 /* peek mode: one line, picture visible */
+int  menu_dirty_top(void);                             /* b31: first row that may have changed this frame (0 = all) */
 void menu_touch(int x, int y, int state);               /* LCD coordinates 720x480; 1 press, 3 move, 2 release */
 void menu_run_app(void (*draw)(int x, int y, int w, int h, u32 now), int (*key)(u32 pressed));   /* key returns 0 to exit */
 int  fmt_int(char *d, int v); int fmt_hex(char *d, u32 v, int digits); char *s_cat(char *d, const char *s);

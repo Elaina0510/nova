@@ -389,6 +389,8 @@ int br_dbg[4];
 /* open gate and full-width 4K (opengate.c, map/open-gate.md): readout row of 4K Photo, engine key, "normal movie" file
  * marking, 4:3 aspect. The sensor window follows the camera's own Aspect Ratio setting, which must match. */
 int og_state(void); int og_set(int mode); int og_is24(void); int og_drive_4kphoto(void); void og_refresh(int re_qid);
+int og_video_ok(void);   /* v14: true only in Creative Video (the S dial shares D_MODE 0x11) */
+u32 og_aspect_want(void); int og_is169(void);   /* v6: this build's open gate aspect (0x100 4:3 / 0x300 16:9), opengate.c */
 int c24_set(int mode); int c24_state_get(void); void c24_poll(void); int c24_reason_get(void); int c24_fix_poll(void);   /* expo.c (map/expo-timing.md, map/video-fix.md) */
 int sscan_set(u32 hz_x100); void sscan_off(void); void sscan_poll(void);
 void ecm_set(int on, int autoiso_only); void ecm_poll(void);
@@ -397,21 +399,32 @@ static int og_suspended; static u8 og_resume_cnt;
  * code was written against is 0x0d, and 0x12 is M/stills. Every Open Gate mode test uses this one constant; while the
  * apply gate and the resume test disagreed, Open Gate suspended in stills and never came back on the dial return. */
 #define OG_DM_VIDEO 0x11u
+/* v9: og24_allow (the open gate kind: 6 = 4:3 24.00p, 8 = 16:9 full width) is derived from the menu value
+ * cfg.open_gate (0 off / 1 4:3 / 2 16:9) instead of being a build constant. Everything that asks "which aspect does
+ * this build need" (og_aspect_want, and so this file's pre_ok, the paused/resume text and og_set's -6) reads it. */
+extern volatile u32 og24_allow; int og_kind_get(void);
+static void og_mode_sync(void) { og24_allow = cfg.open_gate == 2 ? 8u : 6u; }
 static void gate_apply(void)
 {
     /* [video-fix 23] one choice: 4:3 24p from the full-height sensor readout, 4128x3096 window (opengate.c) */
     static const char *const ERR[] = {"", "firmware bytes differ: not applied", "not while recording", "needs Rec Format MP4", "leave 4K Photo drive mode first",
         "", "set the camera's Aspect Ratio to 4:3 first", "set Rec Quality 4K 24p first", "", "switch 4K 24p off first", "disabled (og24_allow)", "window values invalid (og_fh_* / og_win_*)"};
     static char msg[80];
+    og_mode_sync();                                                          /* menu value -> og24_allow (kind 6 / 8) */
     int want = cfg.open_gate ? 1 : 0, cur = og_state();
+    if (want && og_is24() && cur == want && og_kind_get() != (int)og24_allow) { og_set(0); cur = 0; }   /* 4:3 <-> 16:9 */
     if (!want) { og_suspended = 0; og_resume_cnt = 0; }
     if (cur == want) { if (!want) set_status("Open gate off"); return; }
     int r = og_set(want);
-    if (r < 0) { og_suspended = 0; og_resume_cnt = 0; msg[0] = 0; char *q = s_cat(msg, tr("Open gate: ")); s_cat(q, ERR[-r <= 11 && ERR[-r][0] ? -r : 1]); cfg.open_gate = cur; set_status(msg); return; }
+    if (r < 0) { og_suspended = 0; og_resume_cnt = 0; msg[0] = 0; char *q = s_cat(msg, tr("Open gate: "));
+        if (r == -6) s_cat(q, og_aspect_want() == 0x300u ? "set the camera's Aspect Ratio to 16:9 first" : "set the camera's Aspect Ratio to 4:3 first");
+        else s_cat(q, ERR[-r <= 11 && ERR[-r][0] ? -r : 1]);
+        cfg.open_gate = 0; set_status(msg); return; }
     og_suspended = 0; og_resume_cnt = 0;
     og_refresh(want);
     extern int og_is24c(void);
-    set_status(!cfg.open_gate ? "Open gate off" : og_is24c() ? "Open gate 4:3 24.00p on" : "Open gate 4:3 23.98p on");
+    set_status(!cfg.open_gate ? "Open gate off" : og_is169() ? "Open gate 16:9 full width on"
+             : og_is24c() ? "Open gate 4:3 24.00p on" : "Open gate 4:3 23.98p on");
 }
 /* 4K 24p (expo.c): 1 = 24.00p stock crop, 2 = 23.98p full width, 3 = 24.00p full width. Mutually exclusive with open gate
  * (the full-width modes re-point the same readout row id 0x0d) and with the hidden-quality override (both select qids). */
@@ -599,6 +612,24 @@ static void film_wb_of(int lk, int *ab, int *gm)
 }
 int n_luts; char lut_name[MAXLUT][20]; unsigned char lut_group[MAXLUT];
 static u8 lut_tab[2187] FAR; static int lut_loaded = -1;            /* FAR: outside NOVA's image (plat.h) */
+/* ---- favourites: one bit per film look (1..look_count) + a small list of LUT names, kept in NOVA.CFG ---- */
+#define FILM_FAV_BYTES 32
+static unsigned char film_fav[FILM_FAV_BYTES], film_fav0;
+static char lut_fav[MAX_LUT_FAV][20]; static int n_lut_fav;
+int fav_film(int idx) { if (idx == 0) return film_fav0; if (idx < 1 || idx > FILM_FAV_BYTES * 8) return 0; return (film_fav[(idx - 1) >> 3] >> ((idx - 1) & 7)) & 1; }
+void fav_film_toggle(int idx) { if (idx == 0) { film_fav0 ^= 1; return; } if (idx < 1 || idx > FILM_FAV_BYTES * 8) return; film_fav[(idx - 1) >> 3] ^= (unsigned char)(1 << ((idx - 1) & 7)); }
+static int lut_same(const char *a, const char *b) { for (int i = 0; i < 19; i++) { if (a[i] != b[i]) return 0; if (!a[i]) return 1; } return 1; }
+int fav_lut(int lutidx) { if (lutidx < 0 || lutidx >= n_luts) return 0; for (int i = 0; i < n_lut_fav; i++) if (lut_same(lut_fav[i], lut_name[lutidx])) return 1; return 0; }
+void fav_lut_toggle(int lutidx) { if (lutidx < 0 || lutidx >= n_luts) return;
+    for (int i = 0; i < n_lut_fav; i++) if (lut_same(lut_fav[i], lut_name[lutidx])) { for (int j = i; j < n_lut_fav - 1; j++) for (int c = 0; c < 20; c++) lut_fav[j][c] = lut_fav[j + 1][c]; n_lut_fav--; return; }
+    if (n_lut_fav < MAX_LUT_FAV) { for (int c = 0; c < 20; c++) lut_fav[n_lut_fav][c] = lut_name[lutidx][c]; lut_fav[n_lut_fav][19] = 0; n_lut_fav++; } }
+int fav_lut_count(void) { return n_lut_fav; }
+/* ---- recently loaded films (RECENT shelf), persisted in NOVA.CFG ---- */
+#define MAX_RECENT 8
+static int rec_film[MAX_RECENT]; static int n_rec;
+int feat_recent_count(void) { return n_rec; }
+int feat_recent_get(int i) { return (i >= 0 && i < n_rec) ? rec_film[i] : 0; }
+void feat_recent_add(int f) { if (f <= 0) return; int k = 0; for (int i = 0; i < n_rec; i++) if (rec_film[i] != f && k < MAX_RECENT - 1) rec_film[k++] = rec_film[i]; for (int i = k; i > 0; i--) rec_film[i] = rec_film[i - 1]; rec_film[0] = f; n_rec = k + 1; }
 #include "cube.h"
 #define MAXCUBE 32
 static char cube_names[MAXCUBE][CUBE_NAME_LEN]; static int n_cubes, first_cube;   /* standard .cube files in a:\\LUTS (8.3 names) */
@@ -617,15 +648,58 @@ void feat_ip_edit(u8 *image, u32 type)
 #define LUT_REC 2212
 static const char LUT_PATH[] = "a:\\NOVALUTS.BIN";
 static void luts_scan_card(void); static void cube_cache_reset(void);
+/* b29: the pack is 326 records of 2212 bytes (721 KB) and only the first 20 bytes of each are used as a name/group, so
+ * reading it takes 2.9 s of the 3.3 s bring-up. The same names are therefore cached in a small side file: written once
+ * after a full scan and reused on every later start. The pack's record count is encoded in the side file's NAME
+ * (a:\NLTccCC.IDX, ccCC = hd[4], hd[5] in hex), so a regenerated pack (different count) is picked up automatically
+ * and no header bytes are needed. If the side file is missing or short, the pack is read as before and the side file
+ * is rewritten; a damaged side file never breaks the start.
+ *
+ * No buffer of its own: a side-file record is exactly one lut_name[] row (19 name bytes + group), so 100 rows are
+ * read straight into lut_name[] and the group byte is moved to lut_group[] afterwards. The Chinese engine's arena
+ * starts at _end (cn/src/cn.c) and cannot afford another 6.8 KB of BSS. */
+#define LUT_IDX_NAME "a:\\NLT0000.IDX"
+static int write_verified(const char *path, const char *buf, int n);
+static int rd_full(u8 *p, int n)   /* fs_read returns short at a cluster boundary (the theme loader at fw.c loops for the same reason) */
+{
+    int off = 0;
+    while (off < n) { u32 want = (u32)((n - off) > 2048 ? 2048 : (n - off)); int r = p_fread(p + off, want); if (r <= 0) break; off += r; }
+    return off == n;
+}
 static void luts_scan(void)                       /* names and groups of every LUT in the pack */
 {
     static u8 rec[LUT_REC] FAR; u8 hd[8]; n_luts = 0;
+    char idx[16]; { const char *q = LUT_IDX_NAME; int k = 0; while (q[k]) { idx[k] = q[k]; k++; } idx[k] = 0; }
     if (p_fopen(LUT_PATH) == 0) {                                     /* b21: card LUTs are listed also without the pack */
     if (p_fread(hd, 8) == 8 && hd[0] == 'N' && hd[1] == 'L' && hd[2] == 'U' && hd[3] == 'T' && (hd[6] | hd[7] << 8) == LUT_REC) {
         int n = hd[4] | hd[5] << 8; if (n > MAXLUT) n = MAXLUT;
-        for (int i = 0; i < n; i++) { if (p_fread(rec, LUT_REC) != LUT_REC) break; for (int k = 0; k < 19; k++) lut_name[i][k] = (char)rec[k]; lut_name[i][19] = 0; lut_group[i] = rec[20]; n_luts++; }
+        { const char *H = "0123456789ABCDEF";                         /* the count in the file name identifies the pack */
+          idx[6] = H[hd[4] >> 4]; idx[7] = H[hd[4] & 15]; idx[8] = H[hd[5] >> 4]; idx[9] = H[hd[5] & 15]; }
+        if (n > 0 && p_fopen(idx) == 0) {                             /* 1. the side file first: 4 reads instead of 326 */
+            int base = 0;
+            while (base < n) {
+                int cnt = n - base > 100 ? 100 : n - base;
+                if (!rd_full((u8 *)&lut_name[base][0], cnt * 20)) break;
+                for (int i = 0; i < cnt; i++) { u8 g = (u8)lut_name[base + i][19]; lut_name[base + i][19] = 0; lut_group[base + i] = g; }
+                base += cnt;
+            }
+            p_fclose();
+            n_luts = base == n ? n : 0;                               /* a short file is unusable: read the pack instead */
+        }
+        if (n_luts == 0 && p_fopen(LUT_PATH) == 0) {                  /* 2. no usable side file: read the pack once */
+            if (p_fread(hd, 8) == 8) {
+                for (int i = 0; i < n; i++) { if (p_fread(rec, LUT_REC) != LUT_REC) break; for (int k = 0; k < 19; k++) lut_name[i][k] = (char)rec[k]; lut_name[i][19] = 0; lut_group[i] = rec[20]; n_luts++; }
+            }
+            p_fclose();
+            if (n_luts > 0) {                                         /* 3. cache what was just read, verified */
+                for (int i = 0; i < n_luts; i++) lut_name[i][19] = (char)lut_group[i];
+                write_verified(idx, (const char *)lut_name, n_luts * 20);
+                for (int i = 0; i < n_luts; i++) lut_name[i][19] = 0;
+            }
+        }
     }
     p_fclose(); }
+    n_pack_luts = n_luts;
     n_pack_luts = n_luts;
     for (int i = 0; i < N_VLOG_LUTS && n_luts < MAXLUT; i++) { const char *q = vlog_lut_name[i]; int k = 0; for (; q[k] && k < 19; k++) lut_name[n_luts][k] = q[k]; lut_name[n_luts][k] = 0; lut_group[n_luts] = 0; n_luts++; }
     luts_scan_card();
@@ -925,7 +999,7 @@ void feat_apply_engine(void)
     int ab = fab + wb_shift_ab; if (ab < -15) ab = -15; if (ab > 15) ab = 15;
     int gm = fgm + wb_shift_gm; if (gm < -15) gm = -15; if (gm > 15) gm = 15;
     int want_wb = (ab != 0 || gm != 0);
-    if (!want_lut && !want_film && !want_tone && !want_sat && !want_tex && !want_wb) { cur_plan = 0; p_ip_hook(0); return; }
+    if (!want_lut && !want_film && !want_tone && !want_sat && !want_tex && !want_wb) { cur_plan = 0; return; }
     plan *p = &plans[plan_idx ^= 1];                                      /* the block the hook is not looking at */
     p->lut_on = (u8)(want_lut || want_film); p->lut_flags = 7;      /* absolute output: with 0x05 the camera applies only the chroma part (hardware result) */ p->tone_on = (u8)want_tone; p->sat_on = (u8)want_sat;
     p->texture = (u8)(want_tex ? cfg.texture : 0);
@@ -1146,7 +1220,7 @@ void feat_screenshot(void)
     X(cm_s0,-100,100) X(cm_s1,-100,100) X(cm_s2,-100,100) X(cm_s3,-100,100) X(cm_s4,-100,100) X(cm_s5,-100,100) X(cm_s6,-100,100) X(cm_s7,-100,100) \
     X(film_var,0,4) X(grain,0,4) X(grain_type,0,1) X(lmonod,0,1) X(sscan_hz,2400,100000) X(cm_h0,-24,24) X(cm_h1,-24,24) X(cm_h2,-24,24) X(cm_h3,-24,24) X(cm_h4,-24,24) X(cm_h5,-24,24) X(cm_h6,-24,24) X(cm_h7,-24,24) \
     X(lut,0,MAXLUT) X(live,0,1) X(texture,0,3) X(cinelike,0,1) X(alc_off,0,1) X(ecm,0,1) X(cam_accent,0,5) \
-    X(vq,0,8) X(br4k,0,3) X(open_gate,0,1) X(c24,0,3) X(sscan,0,1) X(lang,0,NOVA_LANG_MAX)
+    X(vq,0,8) X(br4k,0,3) X(open_gate,0,2) X(c24,0,3) X(sscan,0,1) X(lang,0,NOVA_LANG_MAX)
 extern int og_uv; void og_uv_changed(void);
 /* settings that are not fields of cfg: {key, variable, min, max, default} */
 #define EXTRA_ITEMS(X) X(touch_ctl, menu_touch_on, 0, 1, 1) X(og_uv, og_uv, 0, 1, 0) X(webcam_hud, ucam_hud_on, 0, 1, 0) \
@@ -1155,6 +1229,7 @@ static config cfg_def;                                    /* the defaults, for o
 void feat_defaults(void)
 {
     p_memset(&cfg, 0, sizeof cfg);
+    p_memset(film_fav, 0, sizeof film_fav); film_fav0 = 0; n_lut_fav = 0; n_rec = 0;   /* favourites + recent start empty */
     cfg.look_strength = 100; cfg.look_colour = 1; auto_look = auto_lut = 0; stash_on = 0; cfg.opacity = 100; cfg.guide_color = 0; cfg.guide_dim = 2; cfg.hud = 1; cfg.splash = 3; cfg.sscan_hz = 5000;
     cfg.touch = 1;    /* touch pass (night 4): the touch hook is installed by default (not stored in NOVA.CFG); Interface > Touch control (menu_touch_on) only makes the menus ignore taps, the hook stays so nothing leaks to the camera */
     g9p_defaults();   /* G9P */
@@ -1180,6 +1255,13 @@ static int cfg_serialize(char *buf)
     EXTRA_ITEMS(X)
 #undef X
     if (cfg.lut > 0 && cfg.lut <= n_luts) { p = s_cat(p, "lutname="); p = s_cat(p, lut_name[cfg.lut - 1]); *p++ = '\n'; *p = 0; }   /* the LUT list depends on the card: found again by name */
+    { static const char H[] = "0123456789ABCDEF";                    /* favourites: film bitfield + LUT names, before the (guarded) base lines */
+      if (film_fav0) { p = s_cat(p, "favfilm0=1\n"); }
+      p = s_cat(p, "favfilm="); for (int i = 0; i < FILM_FAV_BYTES; i++) { *p++ = H[film_fav[i] >> 4]; *p++ = H[film_fav[i] & 15]; } *p++ = '\n'; *p = 0;
+      if (n_lut_fav > 0 && p < buf + NOVA_SCRATCH - 700) { p = s_cat(p, "favlut=");
+          for (int i = 0; i < n_lut_fav && p < buf + NOVA_SCRATCH - 300; i++) { if (i) *p++ = '|'; for (const char *q = lut_fav[i]; *q; q++) *p++ = *q; }
+          *p++ = '\n'; *p = 0; } }
+    if (n_rec > 0) { p = s_cat(p, "recent="); for (int i = 0; i < n_rec; i++) { if (i) *p++ = ','; p += fmt_int(p, rec_film[i]); } *p++ = '\n'; *p = 0; }
     for (int i = 0; i < n_base && p < buf + NOVA_SCRATCH - 600; i++) { p = s_cat(p, "lutbase."); p = s_cat(p, base_name[i]); *p++ = '='; *p++ = (char)('0' + base_val[i]); *p++ = '\n'; *p = 0; }   /* card LUT bases */
     p = s9_cfg_save(p);                                                  /* S9: options + My Menu (< 256 bytes) */
     p = s_cat(p, "end\n");
@@ -1194,7 +1276,8 @@ static int file_hash(const char *path, u32 *h, int *len)                /* strea
 }
 static int write_verified(const char *path, const char *buf, int n)
 {
-    if (p_file_write(path, buf, (u32)n) != n) return -1;
+    if (p_file_write_all(path, buf, (u32)n) != n) return -1;                 /* b29b: fs_write comes back short */
+
     u32 h; int len; return file_hash(path, &h, &len) == 0 && len == n && h == fnv(buf, n) ? 0 : -2;
 }
 volatile u32 cfg_stats[6];                                              /* writes, write failures, skipped (equal), deferred (unsafe), loads ok, loads rejected */
@@ -1267,6 +1350,7 @@ void feat_save(void)                                                    /* "Save
     as_force = 1; as_change_t = 0;
     menu_toast(tr("Settings will be saved when the menu closes"), 1500);
 }
+void feat_recent_touch(void) { as_force = 1; as_change_t = 0; }          /* the RECENT shelf changed: persist it on the next safe moment */
 const char *feat_cfg_state(void)
 {
     if (!as_init) return tr("Not loaded yet");
@@ -1280,6 +1364,7 @@ static int cfg_valid(const char *buf, int n)                            /* v2: h
     if (!v2) return n > 0 && buf[0] != '#';
     return n >= 4 && buf[n - 4] == 'e' && buf[n - 3] == 'n' && buf[n - 2] == 'd' && buf[n - 1] == '\n' && (n == 4 || buf[n - 5] == '\n');
 }
+static int hexv(char c) { if (c >= '0' && c <= '9') return c - '0'; if (c >= 'a' && c <= 'f') return c - 'a' + 10; if (c >= 'A' && c <= 'F') return c - 'A' + 10; return 0; }
 static void cfg_parse(char *buf)
 {
     char lutname[24]; lutname[0] = 0;
@@ -1296,6 +1381,12 @@ static void cfg_parse(char *buf)
             EXTRA_ITEMS(X)
 #undef X
             if (keyeq(l, "lutname", kl)) { int k = 0; for (const char *r = e + 1; *r && *r != '\n' && *r != '\r' && k < 19; r++) lutname[k++] = *r; lutname[k] = 0; }
+            if (kl == 8 && keyeq(l, "favfilm0", 8)) { film_fav0 = (unsigned char)(v != 0); }
+            if (kl == 7 && keyeq(l, "favfilm", 7)) { for (int i = 0; i < FILM_FAV_BYTES; i++) film_fav[i] = (unsigned char)((hexv(e[1 + i * 2]) << 4) | hexv(e[2 + i * 2])); }
+            if (kl == 6 && keyeq(l, "favlut", 6)) { n_lut_fav = 0; const char *r = e + 1;
+                while (*r && *r != '\n' && *r != '\r' && n_lut_fav < MAX_LUT_FAV) { int k = 0; while (*r && *r != '|' && *r != '\n' && *r != '\r' && k < 19) lut_fav[n_lut_fav][k++] = *r++; lut_fav[n_lut_fav][k] = 0; n_lut_fav++; if (*r == '|') r++; } }
+            if (kl == 6 && keyeq(l, "recent", 6)) { n_rec = 0; const char *r = e + 1;
+                while (*r && *r != '\n' && *r != '\r' && n_rec < MAX_RECENT) { int v = 0, d = 0; while (*r >= '0' && *r <= '9') { v = v * 10 + (*r++ - '0'); d++; } if (d && v >= 1 && v <= look_count()) rec_film[n_rec++] = v; if (*r == ',') r++; else break; } }
             if (kl > 8 && kl < 8 + CUBE_NAME_LEN && l[0] == 'l' && l[1] == 'u' && l[2] == 't' && l[3] == 'b' && l[4] == 'a' && l[5] == 's' && l[6] == 'e' && l[7] == '.') {
                 char nm[CUBE_NAME_LEN]; int k = 0; for (const char *r = l + 8; r < e; r++) nm[k++] = *r; nm[k] = 0; base_store(nm, v); }
         }
@@ -1376,7 +1467,7 @@ void feat_tick(u32 now, int open)
     g9p_tick(now, open);   /* G9P */
     /* b28: a film loaded or unloaded from the menu is applied HERE, after the menu let go of the screen; running the
      * apply inside the key handler killed the menu and the key hook on the GX85. */
-    if (look_pending && !open) { look_pending = 0; feat_apply_look(); }
+    { extern int menu_compact(void); if (look_pending && (!open || menu_compact())) { look_pending = 0; feat_apply_look(); } }
     { u32 t0 = p_ticks(); feat_autosave_tick(now, open); step_max(1, t0); t0 = p_ticks(); cs_auto_tick(now, open); step_max(2, t0); } vq_trace_tick(now);
     { static u32 key_t; if (nova_raw_keys()) key_t = now ? now : 1;      /* b24: card LUT tables built in the background */
       (void)key_t; if (!open) { u32 t0 = p_ticks(); cube_cache_step(); step_max(3, t0); } }   /* b26: never while a menu is open */
@@ -1392,21 +1483,27 @@ void feat_tick(u32 now, int open)
          * don't match (dial away from Video / 4K Photo / non-4K24p / non-4:3) and auto-resume once ready again. */
         if (!p_recording()) {
             int dm = p_peek8(0x01f5d410u);
+            og_mode_sync();
+            { extern void og_dial_changed(int dm); og_dial_changed(dm); }   /* v13: 16:9 sensor window only in Creative Video */
             /* b29: in a stills mode the Rec Format / Rec Quality values are only archived settings, so they still read
              * MP4 / 4K 24p and the 4128-wide readout kept cropping the still preview - the dial has to be part of it. */
-            int pre_ok = dm == OG_DM_VIDEO && !c24_state_get() && p_peek8(S_BASE + 0x15c) == 5 && !og_drive_4kphoto()
-                && (p_peek16(0x01f5d0c8u + 0x34e) & 0xf00) == 0x100u && p_peek8(S_BASE + 0x1db) == 0x28u;
+            /* v11: the 16:9 kind (og_aspect_want() == 0) writes its own window/request and keeps the camera's capture
+             * key, so it does not depend on the dial: Open Gate now stays up across a stills dial sweep instead of
+             * being torn down and re-applied two ticks later. The display tramp and the rec-aspect hook stay dial-gated
+             * in opengate.c, so the stills preview, the photographs and the LV frame are untouched. */
+            int pre_ok = (og_video_ok() || !og_aspect_want()) && !c24_state_get() && p_peek8(S_BASE + 0x15c) == 5 && !og_drive_4kphoto()
+                && (!og_aspect_want() || (p_peek16(0x01f5d0c8u + 0x34e) & 0xf00u) == og_aspect_want()) && p_peek8(S_BASE + 0x1db) == 0x28u;
             if (!cfg.open_gate) {
-                if (og_is24()) { og_set(0); if (dm == OG_DM_VIDEO) og_refresh(0); }
+                if (og_is24()) { og_set(0); if (og_video_ok()) og_refresh(0); }
                 og_suspended = 0; og_resume_cnt = 0;
             } else if (og_is24() && !pre_ok) {
                 og_set(0); og_suspended = 1; og_resume_cnt = 0;
-                if (dm == OG_DM_VIDEO) { og_refresh(0); set_status("Open gate paused (needs MP4 4K 24p & 4:3)"); menu_toast(feat_status(), 2000); }
+                if (og_video_ok()) { og_refresh(0); set_status(og_aspect_want() == 0x300u ? "Open gate paused (needs MP4 4K 24p & 16:9)" : "Open gate paused (needs MP4 4K 24p & 4:3)"); menu_toast(feat_status(), 2000); }
             } else if (!og_is24() && og_suspended) {
-                if (dm == OG_DM_VIDEO && pre_ok) {
+                if (og_video_ok() && pre_ok) {
                     if (++og_resume_cnt >= 2) {
                         og_resume_cnt = 0;
-                        if (og_set(1) == 0) { og_suspended = 0; og_refresh(1); set_status("Open gate 4:3 active"); menu_toast(feat_status(), 2000); }
+                        if (og_set(1) == 0) { og_suspended = 0; og_refresh(1); set_status(og_is169() ? "Open gate 16:9 full width active" : "Open gate 4:3 active"); menu_toast(feat_status(), 2000); }
                     }
                 } else og_resume_cnt = 0;
             } else if (c24_state_get()) { og_suspended = 0; cfg.open_gate = 0; }

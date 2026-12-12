@@ -26,7 +26,17 @@ int g9g_sigma(int level, int cls)
 void g9g_kernel(int cls, int k[3]) { if (cls < 0 || cls > 5) cls = 3; k[0] = KERN[cls][0]; k[1] = KERN[cls][1]; k[2] = KERN[cls][2]; }
 
 /* work memory: static, ~8.3 KiB */
-static u8 g_ring[3][G9G_STRIP + 4] __attribute__((aligned(8)));
+/* b48: a step > 1 skips image rows, but the 3x3 window still needs every row, so the ring must hold
+ * step + 2 rows (ri .. ri+step+1). With 3 rows a step of 3 made every sample read the same buffer
+ * (black stripes); a step of 2 quietly used the wrong rows (random grain hid it). */
+/* G9G grain resolution step: 1 = native (finest, slowest), 2 = half, 4 = quarter. step > 1 evaluates only every
+ * step-th pixel and replicates it to a step x step block (slightly coarser grain, same strength). Set at build
+ * time; nova_g9_step can be changed at run time up to G9G_STEP. */
+#ifndef G9G_STEP
+#define G9G_STEP 2u
+#endif
+#define G9G_RING (G9G_STEP + 2)
+static u8 g_ring[G9G_RING][G9G_STRIP + 4] __attribute__((aligned(8)));
 static u8 g_gauss[1024] __attribute__((aligned(8)));
 static u8 g_amp[256];
 static int g_sig = -1;
@@ -59,7 +69,7 @@ static void amp_table(u8 *amp)                           /* = g9g_build_table's 
     }
 }
 
-/* one noise row of the strip: n[i] = noise at noise column nx0 + i, i = 0..n-1 */
+/* one noise row of the strip: n[i] = noise at noise column nx0 + i, i = 0..n-1. */
 static void noise_row(u8 *restrict n, u32 cnt, u32 seed, u32 nx0, u32 ny)
 {
     const u8 *restrict g = g_gauss; u32 k = rowkey(seed, ny) + nx0;
@@ -67,38 +77,73 @@ static void noise_row(u8 *restrict n, u32 cnt, u32 seed, u32 nx0, u32 ny)
 }
 
 /* filter rows U/C/D (noise columns 0..sw+1) with the kernel and add to sw luma pixels.
- * T[n][y] - 128 = trunc(A(y) * (n - 128) / 128) (|.| <= 115, so the G9's table clamp never acts) */
+ * T[n][y] - 128 = trunc(A(y) * (n - 128) / 128) (|.| <= 115, so the G9's table clamp never acts).
+ * step > 1: the full-resolution grain is still computed (kernel/amplitude identical to native), but only every
+ * step-th pixel's grain is evaluated; each value is replicated to `step` output pixels (coarse block grain).
+ * This is exactly the native arithmetic at a sparser sample grid -- grain strength is unchanged. */
 static inline __attribute__((always_inline)) void apply_row(const u8 *restrict U, const u8 *restrict C, const u8 *restrict D,
-                      const u8 *restrict Y, u8 *restrict O, u32 sw, int kc, int ka, int kd)
+                      const u8 *restrict Y, u8 *restrict O, u32 sw, int kc, int ka, int kd, u32 step)
 {
     const u8 *restrict amp = g_amp;
     int sm = U[0] + D[0], mm = C[0], s0 = U[1] + D[1], m0 = C[1];
-    for (u32 i = 0; i < sw; i++) {
+    for (u32 i = 0, o = 0; i < sw; i += step, o += step) {
         int sp = U[i + 2] + D[i + 2], mp = C[i + 2];
         int f = (kc * m0 + ka * (mm + mp + s0) + kd * (sm + sp) + 32) >> 6;
         int y = Y[i];
         int t = amp[y] * (f - 128);
         int q = (t + ((t >> 31) & 127)) >> 7;
         int v = y + q;
-        O[i] = (u8)(v < 0 ? 0 : v > 255 ? 255 : v);
-        sm = s0; s0 = sp; mm = m0; m0 = mp;
+        u8 gv = (u8)(v < 0 ? 0 : v > 255 ? 255 : v);
+        u32 run = o + step <= sw ? step : sw - o;           /* clamp the last partial block */
+        if (step == 2 && run == 2) *(u16 *)(O + o) = (u16)(gv * 0x0101u);   /* b45: one 16-bit store, the pointer
+                                                                             * is 2-aligned (stride and x0 are even) */
+        else for (u32 j = 0; j < run; j++) O[o + j] = gv;
+        /* b45: jump the window straight to the next sample instead of walking it one column at a time -- the loop
+         * was doing step reads of U, D and C per sample to arrive at the same four values. */
+        sm = U[i + step] + D[i + step]; s0 = U[i + step + 1] + D[i + step + 1];
+        mm = C[i + step]; m0 = C[i + step + 1];
     }
 }
 
 int g9g_band(const u8 *src, u8 *dst, u32 w, u32 h, u32 stride, int level, int cls, u32 seed)
 {
+    return g9g_band_step(src, dst, w, h, stride, level, cls, seed, 1);
+}
+
+int g9g_band_step(const u8 *src, u8 *dst, u32 w, u32 h, u32 stride, int level, int cls, u32 seed, u32 step)
+{
     int sig = g9g_sigma(level, cls), k[3];
     if (!sig || !w || !h || w > G9G_MAXW || stride < w) return -1;
+    if (step < 1 || step > 8) step = 1;
+    if (step > G9G_RING - 2) step = G9G_RING - 2;   /* b48: the ring is sized for G9G_STEP */
     if (sig != g_sig) { g9g_gauss_table(sig, g_gauss); amp_table(g_amp); g_sig = sig; }
     g9g_kernel(cls, k);
     for (u32 x0 = 0; x0 < w; x0 += G9G_STRIP) {
         u32 sw = w - x0 < G9G_STRIP ? w - x0 : G9G_STRIP, n = sw + 2;
-        noise_row(g_ring[0], n, seed, x0, 0);              /* noise row ny = image row + 1, column nx = image col + 1 */
+        /* full-resolution noise rows (native G9): the 3-row ring holds the rows y, y+1, y+2 of the *image*.
+         * ri = the image row we are computing (0, step, 2*step, ...); the ring index is ri, not y. */
+        noise_row(g_ring[0], n, seed, x0, 0);
         noise_row(g_ring[1], n, seed, x0, 1);
-        for (u32 y = 0; y < h; y++) {
-            u8 *U = g_ring[y % 3], *C = g_ring[(y + 1) % 3], *D = g_ring[(y + 2) % 3];
-            noise_row(D, n, seed, x0, y + 2);
-            apply_row(U, C, D, src + y * stride + x0, dst + y * stride + x0, sw, k[0], k[1], k[2]);
+        u32 ri = 0;
+        while (ri < h) {
+            u8 *U = g_ring[ri % G9G_RING], *C = g_ring[(ri + 1) % G9G_RING], *D = g_ring[(ri + 2) % G9G_RING];
+            for (u32 dy = 0; dy < step; dy++) {           /* b48: every row the window will need */
+                u32 ny = ri + 2 + dy;
+                if (ny < h) noise_row(g_ring[ny % G9G_RING], n, seed, x0, ny);
+            }
+            /* b47: A and D are 7.9 MB each, so every sample of every row is a DRAM miss unless the line is already
+             * on its way. Pull the next sample row in while this one is being computed. */
+            { const u8 *pf = src + (ri + step) * stride + x0;
+              for (u32 k2 = 0; k2 < sw; k2 += 64) __asm__ volatile("pld [%0]" :: "r"(pf + k2)); }
+            apply_row(U, C, D, src + ri * stride + x0, dst + ri * stride + x0, sw, k[0], k[1], k[2], step);
+            /* replicate the computed grain row to the (step - 1) rows below (block grain, no recompute) */
+            u32 run = ri + step <= h ? step : h - ri;
+            for (u32 dy = 1; dy < run; dy++) {
+                const u8 *srow = dst + ri * stride + x0;
+                u8 *drow = dst + (ri + dy) * stride + x0;
+                for (u32 i = 0; i < sw; i++) drow[i] = srow[i];
+            }
+            ri += step;
         }
     }
     return 0;
@@ -130,8 +175,13 @@ static const u8 ORIG[4] = { 0xff, 0xf7, 0x3e, 0xfb };
 
 volatile u32 nova_g9_cfg;
 volatile u32 nova_g9_stats[9];
+/* G9G grain resolution step: 1 = native (finest, slowest), 2 = half (4x faster), 4 = quarter (16x faster).
+ * step > 1 makes the grain slightly coarser/blockier (still authentic film grain). Tunable without a menu;
+ * set G9G_STEP at build time or edit the default here. */
+volatile u32 nova_g9_step = G9G_STEP;
 extern volatile u32 grain_req;                  /* grain.c stubs: bit 0 = last request forced by NOVA, >> 1 = count */
 static u32 s_rows, s_W, s_H, s_src, s_mode, s_cls, s_started, s_tend, s_hold, s_seed, s_band;
+static int s_warmed;                            /* b41: the native handler has run at least once */
 
 static u8 *cpu_ptr(u32 a)                      /* alias conversion of the server 0xf8624..0xf8650 */
 {
@@ -145,47 +195,90 @@ static void cpy(u8 *d, const u8 *s, u32 n)
     else while (n--) *d++ = *s++;
 }
 
+#ifdef __arm__
+static u32 s_msum, s_nband, s_written; static int g9_mark = -1;
+static u32 s_tconv, s_tcpy, s_tflush;                     /* b46: band ms split: convolution / chroma copy / flush */   /* b42: G9STAT diagnostics (a:\\G9STAT marker) */
+/* Called from NOVA's idle loop, not from the grain path: while a photo is being written the file system reports the
+ * card as busy and refuses every open, which is exactly when the grain runs. */
+void g9g_stat_flush(void)
+{
+    if (!s_nband || s_nband == s_written) return;
+    if (g9_mark < 0) {   /* the marker is an EMPTY file: reading it returns 0, so test the open, not the read */
+        g9_mark = p_fopen("a:\\G9STAT") == 0 ? 1 : 0; if (g9_mark) p_fclose(); }
+    if (!g9_mark) return;
+    u8 b[64]; b[0] = 'G'; b[1] = '9'; b[2] = 'S'; b[3] = '1';
+    for (int i = 0; i < 9; i++) { u32 v = nova_g9_stats[i]; b[4 + i * 4] = (u8)v; b[5 + i * 4] = (u8)(v >> 8); b[6 + i * 4] = (u8)(v >> 16); b[7 + i * 4] = (u8)(v >> 24); }
+    b[40] = (u8)s_msum; b[41] = (u8)(s_msum >> 8); b[42] = (u8)(s_msum >> 16); b[43] = (u8)(s_msum >> 24);
+    b[44] = (u8)s_nband; b[45] = (u8)(s_nband >> 8); b[46] = (u8)(s_nband >> 16); b[47] = (u8)(s_nband >> 24);
+    b[48] = (u8)s_tconv; b[49] = (u8)(s_tconv >> 8); b[50] = (u8)(s_tconv >> 16); b[51] = (u8)(s_tconv >> 24);
+    b[52] = (u8)s_tcpy; b[53] = (u8)(s_tcpy >> 8); b[54] = (u8)(s_tcpy >> 16); b[55] = (u8)(s_tcpy >> 24);
+    b[56] = (u8)s_tflush; b[57] = (u8)(s_tflush >> 8); b[58] = (u8)(s_tflush >> 16); b[59] = (u8)(s_tflush >> 24);
+    b[60] = 0; b[61] = 0; b[62] = 0; b[63] = 0;
+    if (p_file_write("a:\\G9STAT.BIN", b, 64) == 64) s_written = s_nband;
+}
+#else
+static u32 s_msum, s_nband;
+void g9g_stat_flush(void) { }
+#endif
+
 int nova_g9_blend(u32 *rq)
 {
-    int r = FW_BLEND(rq);                       /* native first: Rough result in D (= fallback), side effects, caches */
-    u32 cfg = nova_g9_cfg, w, h, st, hc, W, H, src, now, t0;
+    u32 cfg = nova_g9_cfg, w, h, st, hc, W, H, src, now, t0 = 0, seed;
     const u32 *full;
-    int tid = 0, lvl;
+    int tid = 0, lvl = 0, ok = 0, g9 = 0, r;
+    u8 *A, *Ac, *D, *Dc;
     nova_g9_stats[0]++;
-    if (!(cfg & 0x80000000u) || rq[19] != 0) return r;
-    lvl = (int)(cfg & 3u);
-    w = rq[1]; h = rq[2]; st = rq[10];
-    if (lvl < G9G_LOW || !w || !h || w > G9G_MAXW || st < w || (rq[0] != 0 && rq[0] != 1)) { nova_g9_stats[4]++; return r; }
-    full = rq - (0x13c / 4); W = full[1]; H = full[2]; src = full[5];
-    if (W != w || H < h || H > 0x4000u) H = h;  /* not the layout we know: treat the band as its own shot */
-    t0 = now = FW_TICKS();
-    if (!s_rows || W != s_W || H != s_H || src != s_src) {                 /* first band of a shot: decide once */
-        u32 q = grain_req, n = q >> 1;
-        s_rows = 0; s_W = W; s_H = H; s_src = src; s_band = 0; nova_g9_stats[6]++;
-        if (now - s_tend >= IDLE_MS) { s_started = n - 1; s_hold = 0; }    /* idle before: nothing queued behind us */
-        s_started++;
-        if ((int)(n - s_started) > 0) s_hold = 1;                          /* more shots requested than started: burst */
-        if (!(q & 1u)) { s_mode = 0; nova_g9_stats[3]++; }                 /* native effect shot: leave it alone      */
-        else if (s_hold) { s_mode = 0; nova_g9_stats[2]++; }               /* burst / backlog: keep Rough             */
-        else s_mode = 1;
-        s_cls = W * H >= 12000000u ? 3 : W * H >= 6000000u ? 2 : 1;        /* GX80 L 16 MP / M 8 MP / S 4 MP */
-        s_seed = fmix(now ^ (n * 0x9e3779b9u) ^ 0x6a09e667u);
+    if ((cfg & 0x80000000u) && rq[19] == 0) {                            /* decide FIRST: a band we are going to
+                                                                          * overwrite completely does not need the
+                                                                          * native Rough pass (b40) */
+        lvl = (int)(cfg & 3u);
+        w = rq[1]; h = rq[2]; st = rq[10];
+        if (lvl < G9G_LOW || !w || !h || w > G9G_MAXW || st < w || (rq[0] != 0 && rq[0] != 1)) { nova_g9_stats[4]++; }
+        else {
+            full = rq - (0x13c / 4); W = full[1]; H = full[2]; src = full[5];
+            if (W != w || H < h || H > 0x4000u) H = h;  /* not the layout we know: treat the band as its own shot */
+            t0 = now = FW_TICKS();
+            if (!s_rows || W != s_W || H != s_H || src != s_src) {                 /* first band of a shot: decide once */
+                u32 q = grain_req, n = q >> 1;
+                s_rows = 0; s_W = W; s_H = H; s_src = src; s_band = 0; nova_g9_stats[6]++;
+                if (now - s_tend >= IDLE_MS) { s_started = n - 1; s_hold = 0; }    /* idle before: nothing queued behind us */
+                s_started++;
+                if ((int)(n - s_started) > 0) s_hold = 1;                          /* more shots requested than started: burst */
+                if (!(q & 1u)) { s_mode = 0; nova_g9_stats[3]++; }                 /* native effect shot: leave it alone      */
+                else if (s_hold) { s_mode = 0; nova_g9_stats[2]++; }               /* burst / backlog: keep Rough             */
+                else s_mode = 1;
+                s_cls = W * H >= 12000000u ? 3 : W * H >= 6000000u ? 2 : 1;        /* GX80 L 16 MP / M 8 MP / S 4 MP */
+                s_seed = fmix(now ^ (n * 0x9e3779b9u) ^ 0x6a09e667u);
+            }
+            s_rows += h; if (s_rows >= H) s_rows = 0;
+            ok = 1; g9 = s_mode;
+        }
     }
-    s_rows += h; if (s_rows >= H) s_rows = 0;
-    if (s_mode) {
-        u8 *A = cpu_ptr(rq[5]), *Ac = cpu_ptr(rq[6]), *D = cpu_ptr(rq[12]), *Dc = cpu_ptr(rq[13]);
+    /* b40: the first band of a shot still goes through the native handler, so whatever it sets up (caches, pipeline
+     * state) happens once; every later band of the same shot is written by us from A to D/Dc anyway, so its Rough
+     * result would be thrown away. */
+    if (!g9 || !s_warmed) { r = FW_BLEND(rq); if (g9) s_warmed = 1; } else r = 0;   /* b41: only the very first
+                                                                          * band after power-on goes through the
+                                                                          * native handler; from then on its Rough
+                                                                          * result would be thrown away anyway */
+    if (g9) {
+        A = cpu_ptr(rq[5]); Ac = cpu_ptr(rq[6]); D = cpu_ptr(rq[12]); Dc = cpu_ptr(rq[13]);
         hc = rq[0] == 0 ? h : (h + 1) >> 1;
         FW_GETTID(&tid);
         if (tid == 58) FW_CHGPRI(tid, 154);
-        u32 seed = s_seed ^ (++s_band * 0x51ed270bu); nova_g9_stats[8] = seed;
-        g9g_band(A, D, w, h, st, lvl, (int)s_cls, seed);
-        cpy(Dc, Ac, st * hc);                                              /* chroma = original (G9: luma only) */
+        seed = s_seed ^ (++s_band * 0x51ed270bu); nova_g9_stats[8] = seed;
+        g9g_band_step(A, D, w, h, st, lvl, (int)s_cls, seed, nova_g9_step);
+        { u32 ta = FW_TICKS(); s_tconv += ta - t0;
+          cpy(Dc, Ac, st * hc);
+          { u32 tb = FW_TICKS(); s_tcpy += tb - ta;                                              /* chroma = original (G9: luma only) */
         FW_FLUSH(D, st * h); FW_FLUSH(Dc, st * hc);                        /* the next m2m job (DMA) reads D/Dc */
         FW_FLUSH(A, st * h); FW_FLUSH(Ac, st * hc);
+          s_tflush += FW_TICKS() - tb; } }
         if (tid == 58) FW_CHGPRI(tid, 44);
         nova_g9_stats[1]++;
         s_tend = FW_TICKS(); nova_g9_stats[5] = s_tend - t0; nova_g9_stats[7] = s_cls | (u32)lvl << 8;
-    } else s_tend = FW_TICKS();
+        s_msum += s_tend - t0; s_nband++;   /* b42: flushed from the idle loop (fw.c) */
+    } else if (ok) s_tend = FW_TICKS();
     return r;
 }
 
