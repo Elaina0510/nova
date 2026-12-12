@@ -69,6 +69,8 @@ enum { SECT_FINETUNE = 100 };
 typedef struct { const char *title, *sub; int icon, kind, tabs[3], ntabs; } section;
 static section sects[12]; static int nsects, looks_tab = -1;
 static const page *const *g_tabs; static int g_ntabs, g_open, compact;
+static int peek_active, peek_saved_look, peek_saved_lut;
+static int m_last_sel, m_last_sp = -1, m_last_n;
 typedef struct { int scr, sect; const page *pg; int sel, scroll; } frame;
 static frame stk[10]; static int sp;
 static u32 now, last_tick, opened_at, tr_t0; static int tr_on, m_prewarm;
@@ -214,10 +216,11 @@ void menu_open_classic(void) { force_classic = 1; menu_open(); force_classic = 0
 void menu_open(void)
 {
     if (s9_enabled && !s9_ret && !force_classic) { s9_open(); return; }   /* S9: the S9-style menu replaces this one */
-    g_open = 1; opened_at = now; picker = confirm = 0; adj = 0; compact = 0; tc.down = 0;
+    g_open = 1; opened_at = now; picker = confirm = 0; adj = 0; compact = 0; peek_active = 0; tc.down = 0; m_last_sp = -1;
     sheet.x = sheet.v = 0; enter(0); home_spin.x = -Q16(1) / 4;
 }
 void menu_close(void) { g_open = 0; picker = confirm = 0; adj = 0; app_draw = 0; if (stk[sp].scr == SC_APP) sp--;
+    if (peek_active) { peek_active = 0; if (cfg.look != peek_saved_look) { cfg.look = peek_saved_look; feat_look_defer(); } if (cfg.lut != peek_saved_lut) { feat_lut_select(peek_saved_lut); lp_idx = -2; } } compact = 0;
     if (s9_ret) s9_return(1); else if (s9_is_open()) s9_close(); }   /* S9: */
 void menu_run_app(void (*draw)(int, int, int, int, u32), int (*key)(u32))
 {
@@ -403,7 +406,7 @@ static void open_section(int i)
 const page *const *menu_pages(int *n) { *n = g_ntabs; return g_tabs; }
 void menu_delegate(int what, const page *pg, void (*ret)(int))
 {
-    g_open = 1; opened_at = now - 1000; picker = confirm = 0; adj = 0; compact = 0; tc.down = 0; sheet.x = sheet.v = 0; app_draw = 0;
+    g_open = 1; opened_at = now - 1000; picker = confirm = 0; adj = 0; compact = 0; peek_active = 0; tc.down = 0; m_last_sp = -1; sheet.x = sheet.v = 0; app_draw = 0;
     sp = 0; stk[0].scr = SC_HOME; stk[0].sel = 0; stk[0].scroll = 0; s9_ret = ret;
     int k = what == 0 ? SK_SHELF : SK_LUT;
     if (what == 2) { push(SC_PAGE, -1, pg); return; }
@@ -646,13 +649,33 @@ static void key_adjust(u32 k)
     if (k & (K_RIGHT | K_UP | K_DIAL)) change(adj, 1);
     if (k & (K_MENU | K_FN2 | K_HALF)) adj = 0;
 }
+static void peek_enter(void)
+{
+    peek_saved_look = cfg.look; peek_saved_lut = cfg.lut; peek_active = 1; compact = 1;
+    int s = stk[sp].scr;
+    if (s == SC_SHELF && sh_n) load_film(sh_list[sh_target], 0);
+    else if (s == SC_LUT && L.n) { if (lr_kind[L.sel] == LR_LUT) { feat_lut_select(lr_val[L.sel] + 1); lp_idx = -2; } else if (lr_kind[L.sel] == LR_OFF) { feat_lut_select(0); lp_idx = -2; } }
+}
+static void peek_exit(void)
+{
+    compact = 0;
+    if (!peek_active) return;
+    peek_active = 0;
+    if (cfg.look != peek_saved_look) { cfg.look = peek_saved_look; feat_look_defer(); }
+    if (cfg.lut != peek_saved_lut) { feat_lut_select(peek_saved_lut); lp_idx = -2; }
+}
 static int peek_film_step(int d) { shelf_step(d); if (sh_n) { load_film(sh_list[sh_target], 0); } return 1; }
 static void key_peek(u32 k)
 {
     int s = stk[sp].scr;
-    if (k & (K_DISP | K_FN2 | K_MENU)) { compact = 0; return; }
+    if (k & (K_DISP | K_FN2)) { peek_exit(); return; }
+    if (k & K_MENU) {
+        if (s == SC_SHELF) { peek_active = 0; compact = 0; if (sh_n) { int f = sh_list[sh_target]; load_film(f, 1); menu_toast(f ? film_name(f) : "Camera style", 1200); } return; }
+        if (s == SC_LUT) { peek_active = 0; compact = 0; if (L.n) { if (lr_kind[L.sel] == LR_LUT) lut_set(lr_val[L.sel]); else if (lr_kind[L.sel] == LR_OFF) lut_set(-1); } return; }
+        peek_exit(); return;
+    }
     if (s == SC_SHELF) { if (k & K_LEFT) peek_film_step(-1); if (k & (K_RIGHT | K_DIAL)) peek_film_step(1); return; }
-    if (s == SC_LUT) { int d = k & K_LEFT ? -1 : k & (K_RIGHT | K_DIAL) ? 1 : 0; if (d) { list_move(d, 0); if (lr_kind[L.sel] == LR_LUT) lut_set(lr_val[L.sel]); } return; }
+    if (s == SC_LUT) { int d = k & K_LEFT ? -1 : k & (K_RIGHT | K_DIAL) ? 1 : 0; if (d) { list_move(d, 0); if (lr_kind[L.sel] == LR_LUT) { feat_lut_select(lr_val[L.sel] + 1); lp_idx = -2; } else if (lr_kind[L.sel] == LR_OFF) { feat_lut_select(0); lp_idx = -2; } } return; }
     if (s == SC_PAGE) { item *it = vr[L.sel].it; if (k & K_UP) list_move(-1, 1); if (k & K_DOWN) list_move(1, 1); if (k & K_LEFT) change(it, -1); if (k & (K_RIGHT | K_DIAL)) change(it, 1); }
 }
 void menu_key(u32 k, u32 held)
@@ -668,7 +691,7 @@ void menu_key(u32 k, u32 held)
     if (adj) { key_adjust(k); return; }
     if (picker) { key_picker(k); return; }
     if (compact) { key_peek(k); return; }
-    if (k & K_DISP) { compact = 1; return; }
+    if (k & K_DISP) { peek_enter(); return; }
     if (k & K_FN2) { menu_back(); return; }
     switch (stk[sp].scr) {
     case SC_HOME: key_home(k); break;
@@ -751,7 +774,7 @@ static void fire(int id, int x, int y)
 {
     int t = id >> 12, i = id & 0xfff, s = stk[sp].scr, sig = ui_sig();
     if (id == UI_BACK) { if (stk[sp].scr == SC_LUT && lut_level > 0) menu_back(); else if (sp > 0 || s9_ret) pop(); }
-    else if (id == UI_PEEK) compact = 1;
+    else if (id == UI_PEEK) peek_enter();
     else if (id == UI_CLOSE) { menu_close(); return; }
     else switch (t) {
     case T_ROW:
@@ -774,7 +797,7 @@ static void fire(int id, int x, int y)
     case T_INFO: if (sh_n && !sh_loading) { dt_film = sh_list[sh_target]; push(SC_DETAIL, -1, 0); } break;
     case T_DTBTN: dt_focus = i; key_detail(K_MENU); break;
     case T_DTNAV: detail_step(i ? 1 : -1); break;
-    case T_PEEK: if (i == 3) compact = 1; else if (i == 0) key_peek(K_LEFT); else if (i == 1) key_peek(K_RIGHT); else compact = 0; break;
+    case T_PEEK: if (i == 3) peek_enter(); else if (i == 0) key_peek(K_LEFT); else if (i == 1) key_peek(K_RIGHT); else peek_exit(); break;
     case T_FAV: if (s == SC_SHELF) shelf_fav_toggle(); else if (s == SC_LUT) lut_fav_toggle(); break;
     }
     if (ui_sig() != sig) { tap_t = now; tap_x = x; tap_y = y; }
@@ -900,7 +923,7 @@ void menu_tick(u32 now_ms)
         spring_step(&sh_drop, 0, dt, 260, 90);
         if (sh_loading && now - sh_load_t0 > 1150) sh_loading = 0;
         int c = clampi((sh_pos.x + 32768) >> 16, 0, sh_n - 1);
-        for (int d = 0; d <= 3 && sh_n; d++) { if (c + d < sh_n) can_want(sh_list[c + d]); if (d && c - d >= 0) can_want(sh_list[c - d]); }
+        for (int d = 0; d <= 2 && sh_n; d++) { if (c + d < sh_n) can_want(sh_list[c + d]); if (d && c - d >= 0) can_want(sh_list[c - d]); }
     }
     if (s == SC_DETAIL) { spring_step(&dt_spin, 0, dt, 80, 70); can_want(dt_film); }
     lut_preview_tick(); detail_preview_tick();
@@ -1244,7 +1267,7 @@ static void draw_static(int alpha)
 static void draw_canisters(int lift_mid, int spread, int fade_sides, int leader_mid)
 {
     struct { int i, d; } o[8]; int n = 0;
-    for (int i = 0; i < sh_n && n < 8; i++) { int d = (i << 16) - sh_pos.x; if (ABS(d) > Q16(27) / 10) continue; o[n].i = i; o[n].d = d; n++; }
+    for (int i = 0; i < sh_n && n < 8; i++) { int d = (i << 16) - sh_pos.x; if (ABS(d) > Q16(24) / 10) continue; o[n].i = i; o[n].d = d; n++; }
     for (int a = 0; a < n; a++) for (int b = a + 1; b < n; b++) if (ABS(o[b].d) > ABS(o[a].d)) { int ti = o[a].i, td = o[a].d; o[a] = o[b]; o[b].i = ti; o[b].d = td; }
     for (int k = 0; k < n; k++) {
         int f = sh_list[o[k].i], d = o[k].d, mid = ABS(d) < 32768; can_pose p;
@@ -1408,7 +1431,7 @@ static void draw_peek(void)
     g_textb_cfit(&F_XS, 360, y + 28, lab, C_ACCENT, 48, 400);
     g_textb_cfit(&F_LG, 360, y + 60, val[0] ? val : "—", C_TEXT, 0, 420);
     ui_hit(132, y - 16, SCR_W - 264, SCR_H - (y - 16), HT(T_PEEK, 4), 0);
-    if (!touch_mode) { g_textb(&F_XS, x0 + 120, y + 28, s == SC_SHELF ? "LOADS LIVE" : "", C_TEXT3, 24); g_textb_r(&F_XS, x0 + w - 120, y + 28, "DISP", C_TEXT3, 24); }
+    if (!touch_mode) { g_textb(&F_XS, x0 + 120, y + 28, (s == SC_SHELF || s == SC_LUT) ? "TRY LIVE" : "", C_TEXT3, 24); g_textb_r(&F_XS, x0 + w - 120, y + 28, "DISP", C_TEXT3, 24); }
 }
 /* ---------------------------------------------------------------- sheets (fos_ui.c ui_sheet; touch pass: big options)
  * picker: a grid of 72 px chips for short lists, a scrolling list of 76 px rows for long ones; risky items ask Apply /
@@ -1521,13 +1544,12 @@ static void edge_hint(void)                                   /* the left-edge b
     g_disc(cx * 256, cy * 256, 28 * 256, ALPHA(go ? C_ACCENT : ui_gray(60), 80 + a * 2 / 3));
     u32 c = go ? ui_gray(14) : C_TEXT; g_line8((cx + 4) * 256, (cy - 10) * 256, (cx - 6) * 256, cy * 256, 700, c); g_line8((cx - 6) * 256, cy * 256, (cx + 4) * 256, (cy + 10) * 256, 700, c);
 }
-static int m_last_sel, m_last_sp, m_last_n;
 void menu_draw(void)
 {
     m_last_sel = L.sel; m_last_sp = sp; m_last_n = nvr;                   /* b31: what the last frame showed, for menu_dirty_top */
     g_noclip();
     { int y0, y1; ui_hits_begin(g_rows(&y0, &y1) && y0 == 0); }               /* touch pass: the first band records the targets */
-    if (!g_open && s9_is_open()) { s9_draw(); return; }                       /* S9: */
+    if (!g_open && s9_is_open()) { s9_draw(); ui_toast_draw(now); return; }        /* S9: */
     if (!g_open) { g_clear(0); return; }
     if (compact && !picker && !confirm && !adj) { g_clear(0); draw_peek(); ui_toast_draw(now); return; }
     switch (stk[sp].scr) {

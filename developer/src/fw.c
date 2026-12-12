@@ -220,7 +220,7 @@ void key_after(u32 *ks)
         else if (raw & (K_UP | K_DOWN | K_LEFT | K_RIGHT)) { if (++rep_scans > 40 && (rep_scans % 9) == 0) q_push(raw & (K_UP | K_DOWN | K_LEFT | K_RIGHT)); }
         else rep_scans = 0;
         { int d = *(volatile i16 *)((u8 *)ks + 0x26) + *(volatile i16 *)((u8 *)ks + 0x2a);                 /* dials scroll the menu and are hidden from the camera */
-          if (d) q_push(menu_compact() ? (d > 0 ? K_RIGHT : K_LEFT) : (d > 0 ? K_DOWN : K_UP));   /* peek: the dial changes the value (Synchro Scan etc.) */
+          if (d) q_push(menu_compact() ? (d < 0 ? K_RIGHT : K_LEFT) : (d < 0 ? K_DOWN : K_UP));   /* peek: the dial changes the value (Synchro Scan etc.) */
           *(volatile i16 *)((u8 *)ks + 0x26) = 0; *(volatile i16 *)((u8 *)ks + 0x2a) = 0; }
         prev_raw = raw; ks[0] = 0; ks[1] = 0;                           /* the camera sees no buttons while the menu is open */
         replay_scans = 0; hold_scans = 0; combo_fired = 0;              /* natm2: a replay still pending from before NOVA opened is stale: it must
@@ -399,7 +399,7 @@ static void render(void)
     ovl_band_claim();
     if (!front || front != hash_front) hash_valid = 0;
     extern int menu_prewarm(void) __attribute__((weak));
-    int dirty = menu_dirty_top(), bands_kept = 0;                        /* b31: rows above this still hold the last frame */
+    int dirty = hash_valid ? menu_dirty_top() : 0, bands_kept = 0;       /* b31: rows above this still hold the last frame */
     if (!dirty && menu_prewarm && menu_prewarm()) {                      /* warm Chinese string/glyph cache offscreen so front updates all at once */
         for (int y0 = 0; y0 < SCR_H; y0 += BAND_H) { g_band(band, y0, BAND_H); menu_draw(); }
     }

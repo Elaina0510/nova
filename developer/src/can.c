@@ -280,7 +280,7 @@ static can_col cols[MAX_COLS];
 typedef struct { int s, r8, rc8, rs8, cx8, e_c, e_s, tb8, hb8, bb8, hs8, yc8, xl, xr, x0, x1; } can_geo;
 static int arc8(int dx8, int r8) { int q = r8 * r8 - dx8 * dx8; if (q <= 0) return 0; return g_isqrt((u32)q >> 8) * 16 * TILT / 256; }
 #define PROF(d, inv) clampi(((d) * (inv)) >> 16, 0, NPROF - 1)
-static int prepare(const slot *c, const can_pose *p, can_geo *g, int cx0, int cx1)
+static int prepare(const slot *c, const can_pose *p, can_geo *g, int cx0, int cx1, int need_cap)
 {
     int s = p->scale; if (s <= 0) return 0;
     g->s = s; g->r8 = R * s; g->rc8 = RC * s; g->rs8 = RS * s; g->cx8 = p->cx8;
@@ -290,8 +290,8 @@ static int prepare(const slot *c, const can_pose *p, can_geo *g, int cx0, int cx
     g->xl = (g->cx8 - g->rc8) >> 8; g->xr = (g->cx8 + g->rc8 + 255) >> 8;
     if (g->xr - g->xl > MAX_COLS) return 0;
     g->x0 = clampi(g->xl, cx0, cx1); g->x1 = clampi(g->xr, cx0, cx1);
-    int inv_pb = (NPROF << 16) / (2 * g->r8), inv_pc = (NPROF << 16) / (2 * g->rc8), inv_ps = (NPROF << 16) / (2 * g->rs8);
-    int inv_ec = (1 << 28) / g->rc8, inv_es = (1 << 28) / g->rs8, fade = p->light, gloss = c ? c->gloss : 220;
+    int inv_pb = (NPROF << 16) / (2 * g->r8), inv_pc = (NPROF << 16) / (2 * g->rc8), inv_ps = need_cap ? (NPROF << 16) / (2 * g->rs8) : 0;
+    int inv_ec = need_cap ? (1 << 28) / g->rc8 : 0, inv_es = need_cap ? (1 << 28) / g->rs8 : 0, fade = p->light, gloss = c ? c->gloss : 220;
     for (int x = g->x0; x < g->x1; x++) {
         can_col *k = &cols[x - g->xl];
         int dx8 = x * 256 + 128 - g->cx8, adx = dx8 < 0 ? -dx8 : dx8;
@@ -302,14 +302,17 @@ static int prepare(const slot *c, const can_pose *p, can_geo *g, int cx0, int cx
         k->cov = (short)clampi(128 + (g->rc8 - adx), 0, 256);
         k->metal = (short)lit(prof_metal[PROF(dx8 + g->rc8, inv_pc)], fade);
         int arc_c = arc8(dx8, g->rc8);
-        k->top8 = g->yc8 + arc_c; k->cap8 = g->yc8 - arc_c - 512;
-        k->ex = (short)clampi((dx8 * inv_ec) >> 16, -8192, 8192);
-        k->sx = (short)clampi((clampi(dx8, -4 * g->rs8, 4 * g->rs8) * inv_es) >> 16, -16384, 16384);
-        k->ex2 = k->ex * k->ex; k->sx2 = k->sx * k->sx;
-        if (adx < g->rs8) { int arc_s = arc8(dx8, g->rs8);
-            k->spool = (short)lit(prof_dark[PROF(dx8 + g->rs8, inv_ps)], fade); k->sp_top8 = g->yc8 - g->hs8 + arc_s; k->sp_bot8 = g->yc8 + arc_s;
-            if (g->yc8 - g->hs8 - arc_s - 256 < k->cap8) k->cap8 = g->yc8 - g->hs8 - arc_s - 256; }
-        else k->spool = -1;
+        k->top8 = g->yc8 + arc_c;
+        if (need_cap) {
+            k->cap8 = g->yc8 - arc_c - 512;
+            k->ex = (short)clampi((dx8 * inv_ec) >> 16, -8192, 8192);
+            k->sx = (short)clampi((clampi(dx8, -4 * g->rs8, 4 * g->rs8) * inv_es) >> 16, -16384, 16384);
+            k->ex2 = k->ex * k->ex; k->sx2 = k->sx * k->sx;
+            if (adx < g->rs8) { int arc_s = arc8(dx8, g->rs8);
+                k->spool = (short)lit(prof_dark[PROF(dx8 + g->rs8, inv_ps)], fade); k->sp_top8 = g->yc8 - g->hs8 + arc_s; k->sp_bot8 = g->yc8 + arc_s;
+                if (g->yc8 - g->hs8 - arc_s - 256 < k->cap8) k->cap8 = g->yc8 - g->hs8 - arc_s - 256; }
+            else k->spool = -1;
+        }
         int sp = (prof_spec[pi] * gloss) >> 8;
         k->gain = ((prof_light[pi] * (256 - sp)) >> 8) * fade; k->offs = (sp * LV_MAX * fade) >> 16;
     }
@@ -442,11 +445,13 @@ void can_draw(int film, const can_pose *p)
     if (bot <= cy0 || top >= cy1 || rx <= cx0 || lx >= cx1) return;
     const slot *c = find_slot(film); if (!c) return;
     can_geo g;
-    if (p->leader) { can_geo gl0; if (prepare(c, p, &gl0, cx0, cx0)) draw_leader(c, p, (gl0.yc8 + gl0.tb8) >> 8, gl0.s, cx0, cx1, cy0, cy1); }
-    if (!prepare(c, p, &g, cx0, cx1)) return;
-    draw_cap(&g, p->rot, p->light, cy0, cy1);
+    if (p->leader) { can_geo gl0; if (prepare(c, p, &gl0, cx0, cx0, 0)) draw_leader(c, p, (gl0.yc8 + gl0.tb8) >> 8, gl0.s, cx0, cx1, cy0, cy1); }
+    int e_c_est = (RC * p->scale * TILT) >> 8, yc8_est = p->floor_y * 256 - (e_c_est + (TB + HB + BB) * p->scale);
+    int need_cap = cy0 < ((yc8_est + e_c_est) >> 8) + 2;
+    if (!prepare(c, p, &g, cx0, cx1, need_cap)) return;
+    if (need_cap) draw_cap(&g, p->rot, p->light, cy0, cy1);
     draw_body(c, &g, p, cy0, cy1);
-    if (p->reflect) draw_reflection(c, p, &g, cy0, cy1);
+    if (p->reflect && !(p->fast && p->light < 160)) draw_reflection(c, p, &g, cy0, cy1);
 }
 void can_shadow(int cx, int y, int rx, int ry, int strength)
 {
@@ -467,10 +472,17 @@ static int stage_floor, stage_spot;
 static int stage_lv(int x, int y)
 {
     int dx = x - 360, lv, F = stage_floor;
-    if (y < F - 6) { int dy = (y - stage_spot) * 3 / 2, d2 = (dx * dx + dy * dy) >> 4, spot = d2 < 9000 ? (9000 - d2) * (9000 - d2) / 9000 * LV12(20) / 9000 : 0; lv = LV12(10) + spot + (F - y) * LV12(3) / F; }
-    else { int dy = (y - (F + 4)) * 5, d2 = (dx * dx + dy * dy) >> 4, pool = d2 < 7000 ? (7000 - d2) * LV12(13) / 7000 : 0, fall = clampi((y - F) * LV12(6) / 60, 0, LV12(6));
-        lv = LV12(13) + pool - fall; if (y > F + 40) lv = lv * (SCR_H - y) / (SCR_H - F - 40); lv = clampi(lv, LV12(4), LV_MAX); }
-    if (y >= F - 6 && y < F + 2) { int a = y - (F - 2); if (a < 0) a = -a; lv = lv * (256 - (4 - a) * 10) / 256; }
+    if (y < F - 6) {
+        int dy = (y - stage_spot) * 3 / 2, d2 = (dx * dx + dy * dy) >> 4, spot = 0;
+        if (d2 < 9000) { int t = ((9000 - d2) * 233) >> 11; spot = ((t * t >> 10) * LV12(20)) >> 10; }
+        lv = LV12(10) + spot + (((F - y) * LV12(3) * 13) >> 12);
+    } else {
+        int dy = (y - (F + 4)) * 5, d2 = (dx * dx + dy * dy) >> 4;
+        int pool = d2 < 7000 ? ((((7000 - d2) * 300) >> 11) * LV12(13)) >> 10 : 0;
+        int fall = clampi(((y - F) * LV12(6) * 17) >> 10, 0, LV12(6));
+        lv = LV12(13) + pool - fall; if (y > F + 40) lv = lv * (SCR_H - y) / (SCR_H - F - 40); lv = clampi(lv, LV12(4), LV_MAX);
+    }
+    if (y >= F - 6 && y < F + 2) { int a = y - (F - 2); if (a < 0) a = -a; lv = (lv * (256 - (4 - a) * 10)) >> 8; }
     return lv;
 }
 static int plain_lv(int x, int y) { int dx = (x - 360) * 2 / 3, dy = y - 40, d2 = (dx * dx + dy * dy) >> 6; return LV12(9) + (d2 < 2400 ? (2400 - d2) * LV12(9) / 2400 : 0); }
