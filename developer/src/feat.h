@@ -34,6 +34,8 @@ typedef struct {
     X(g9_cs_slot,1,10) X(g9_cs_cslots,0,1) X(g9_boot,0,1) X(g9_cs_auto,0,1)
 extern config cfg;
 extern int film_wb_on, wb_shift_ab, wb_shift_gm;   /* per-film characteristic WB shift + user A/B & G/M fine-tune */
+extern int live_nd, live_nd_auto;                  /* Live ND (Multi Exp.): 0 Off, 1..5 = ND4..ND64; auto shoot */
+void feat_apply_livend(void);
 void feat_init(void);
 void feat_apply_look(void);          /* installs tone record(s) and colour for cfg.look */
 void feat_look_defer(void);          /* b28: set from the menu, applied by NOVA's tick after the hand-back */
@@ -60,6 +62,8 @@ int  fav_lut_count(void);
 /* recently loaded films: persisted in NOVA.CFG so the RECENT shelf survives a power cycle */
 int  feat_recent_count(void); int feat_recent_get(int i); void feat_recent_add(int f); void feat_recent_touch(void);
 void feat_film_loading(void);
+int  feat_looks_toggle(int defer);            /* home AF/AE shortcut: unload film+LUT or restore previous pair */
+int  feat_looks_can_restore(void);
 const u8 *feat_vlog_preview(void);           /* 256 entries: chart code -> V-Log record output (preview only) */                 /* the shelf is about to load a film */
 void feat_screenshot(void);          /* NOVA_TEST build only */
 void feat_apply_camui(void);

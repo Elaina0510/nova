@@ -9,15 +9,15 @@
 #ifndef NOVA_VERSION
 #define NOVA_VERSION "slim 1"
 #endif
-static void look_changed(item *it) { (void)it; feat_apply_look(); }
-static void limit_changed(item *it) { (void)it; feat_apply_rec_limit(); menu_toast(feat_status(), 1800); }
+static void look_changed(const item *it) { (void)it; feat_apply_look(); }
+static void limit_changed(const item *it) { (void)it; feat_apply_rec_limit(); menu_toast(feat_status(), 1800); }
 #ifdef NOVA_TEST
-static void act_shot(item *it) { (void)it; feat_screenshot(); }   /* slim: developer tool, TEST build only */
+static void act_shot(const item *it) { (void)it; feat_screenshot(); }   /* slim: developer tool, TEST build only */
 #endif
 void pages_lang_names(void);
-static void theme_changed(item *it);
-static void act_reset(item *it) { (void)it; feat_reset_all(); theme_changed(0); menu_toast(tr("NOVA settings reset"), 1600); }
-static const char *inf_cfg(item *it) { (void)it; return feat_cfg_state(); }
+static void theme_changed(const item *it);
+static void act_reset(const item *it) { (void)it; feat_reset_all(); theme_changed(0); menu_toast(tr("NOVA settings reset"), 1600); }
+static const char *inf_cfg(const item *it) { (void)it; return feat_cfg_state(); }
 /* word-wrapped small text */
 static int wrap(const char *s, int x, int y, int w, u32 c)
 {
@@ -68,17 +68,17 @@ static void curve_panel(const page *p, int sel, int x, int y, int w, int h)
 /* ---- browsers: looks and Live LUTs grouped by category; item.min carries the index ---- */
 static item look_items[140 + MAX_USER_LOOKS]; static page look_pages[N_LOOK_GROUPS + 1]; static item look_index[N_LOOK_GROUPS + 2]; static page pg_look_browser;
 static item lut_items[MAXLUT + 1]; static page lut_pages[N_LUT_GROUPS]; static item lut_index[N_LUT_GROUPS + 1]; static int n_lut_index;
-static const char *inf_look_on(item *it) { return cfg.look == it->min ? "Active" : ""; }
-static const char *inf_lut_on(item *it) { return cfg.lut == it->min ? "Active" : ""; }
-static void pick_look(item *it) { cfg.look = cfg.look == it->min ? 0 : it->min; feat_apply_look(); menu_toast(cfg.look ? look_get(cfg.look)->name : "Look off", 1200); }
-static void pick_lut(item *it) { feat_lut_select(cfg.lut == it->min ? 0 : it->min); menu_toast(cfg.lut ? lut_name[cfg.lut - 1] : (it->min ? "Could not load LUT" : "LUT off"), 1200); }
+static const char *inf_look_on(const item *it) { return cfg.look == it->min ? "Active" : ""; }
+static const char *inf_lut_on(const item *it) { return cfg.lut == it->min ? "Active" : ""; }
+static void pick_look(const item *it) { cfg.look = cfg.look == it->min ? 0 : it->min; feat_apply_look(); menu_toast(cfg.look ? look_get(cfg.look)->name : "Look off", 1200); }
+static void pick_lut(const item *it) { feat_lut_select(cfg.lut == it->min ? 0 : it->min); menu_toast(cfg.lut ? lut_name[cfg.lut - 1] : (it->min ? "Could not load LUT" : "LUT off"), 1200); }
 static void look_side(const page *p, int sel, int x, int y, int w, int h) { preview_look = p->items[sel].min; curve_panel(p, sel, x, y, w, h); preview_look = -1; }
-static const char *inf_cur_look(item *it) { (void)it; return cfg.look ? look_get(cfg.look)->name : "Off"; }
-static const char *inf_cur_lut(item *it) { (void)it; return (cfg.lut > 0 && cfg.lut <= n_luts) ? lut_name[cfg.lut - 1] : (n_luts ? "Off" : "No NOVALUTS.BIN"); }
+static const char *inf_cur_look(const item *it) { (void)it; return cfg.look ? look_get(cfg.look)->name : "Off"; }
+static const char *inf_cur_lut(const item *it) { (void)it; return (cfg.lut > 0 && cfg.lut <= n_luts) ? lut_name[cfg.lut - 1] : (n_luts ? "Off" : "No NOVALUTS.BIN"); }
 static page pg_lut_browser = {"Live LUT library", IC_LAYERS, lut_index, 1, 0};
-static void look_off(item *it) { (void)it; cfg.look = 0; feat_apply_look(); menu_toast("Look off", 1000); }
-static void lut_off(item *it) { (void)it; feat_lut_select(0); menu_toast("LUT off", 1000); }
-static const char *inf_count(item *it) { static char b[12]; fmt_int(b, it->max); return b; }
+static void look_off(const item *it) { (void)it; cfg.look = 0; feat_apply_look(); menu_toast("Look off", 1000); }
+static void lut_off(const item *it) { (void)it; feat_lut_select(0); menu_toast("LUT off", 1000); }
+static const char *inf_count(const item *it) { static char b[12]; fmt_int(b, it->max); return b; }
 static void browsers_init(void)
 {
     int n = 0;
@@ -107,7 +107,7 @@ static void browsers_init(void)
     }
     pg_lut_browser.n = n_lut_index;
 }
-static item it_tone[] = {
+static const item it_tone[] = {
  {"Contrast", IT_INT, 0, IC_CONTRAST, &cfg.t_contrast, 0,0, -50,50,5,0, look_changed, 0, "S-curve around middle grey", 0},
  {"Shadows", IT_INT, 0, IC_BRIGHTNESS_6, &cfg.t_shadows, 0,0, -50,50,5,0, look_changed, 0, "Open or deepen the dark tones", 0},
  {"Highlights", IT_INT, 0, IC_WB_SUNNY, &cfg.t_highlights, 0,0, -50,50,5,0, look_changed, 0, "Brighten or hold back the bright tones", 0},
@@ -129,27 +129,27 @@ static void mixer_panel(const page *p, int sel, int x, int y, int w, int h)
 }
 #define MIX(i, f, lbl, help) {lbl, IT_INT, FL_EXP, IC_PALETTE, &cfg.f, 0,0, -100,100,5,"%", look_changed, 0, help, 0}
 #define HUE(i, f, lbl) {lbl, IT_INT, FL_EXP, IC_TUNE, &cfg.f, 0,0, -24,24,1,0, look_changed, 0, "Rotates this colour band (units to be calibrated)", 0}
-static void look_changed(item *it);
-static item it_mixh[] = { HUE(0, cm_h0, "Reds"), HUE(1, cm_h1, "Oranges / skin"), HUE(2, cm_h2, "Yellows"), HUE(3, cm_h3, "Greens"), HUE(4, cm_h4, "Cyans"), HUE(5, cm_h5, "Blues"), HUE(6, cm_h6, "Violets"), HUE(7, cm_h7, "Magentas") };
+static void look_changed(const item *it);
+static const item it_mixh[] = { HUE(0, cm_h0, "Reds"), HUE(1, cm_h1, "Oranges / skin"), HUE(2, cm_h2, "Yellows"), HUE(3, cm_h3, "Greens"), HUE(4, cm_h4, "Cyans"), HUE(5, cm_h5, "Blues"), HUE(6, cm_h6, "Violets"), HUE(7, cm_h7, "Magentas") };
 static const page pg_mixh = {"Hue per colour", IC_TUNE, it_mixh, N(it_mixh), mixer_panel};
-static item it_mix[] = { MIX(0, cm_s0, "Reds", "Saturation of this colour band only"), MIX(1, cm_s1, "Oranges / skin", "Skin tones live here"), MIX(2, cm_s2, "Yellows", 0), MIX(3, cm_s3, "Greens", "Foliage"), MIX(4, cm_s4, "Cyans", 0), MIX(5, cm_s5, "Blues", "Skies"), MIX(6, cm_s6, "Violets", 0), MIX(7, cm_s7, "Magentas", 0),
+static const item it_mix[] = { MIX(0, cm_s0, "Reds", "Saturation of this colour band only"), MIX(1, cm_s1, "Oranges / skin", "Skin tones live here"), MIX(2, cm_s2, "Yellows", 0), MIX(3, cm_s3, "Greens", "Foliage"), MIX(4, cm_s4, "Cyans", 0), MIX(5, cm_s5, "Blues", "Skies"), MIX(6, cm_s6, "Violets", 0), MIX(7, cm_s7, "Magentas", 0),
  {"Hue per colour", IT_SUB, FL_EXP, IC_TUNE, 0, 0,0, 0,0,0,0, 0, &pg_mixh, "Shift each band towards its neighbours", 0} };
 static const page pg_mix = {"Colour mixer", IC_PALETTE, it_mix, N(it_mix), mixer_panel};
-static void native_changed(item *it) { (void)it; feat_apply_native(); menu_toast(feat_status(), 2200); }
-static void engine_changed(item *it) { (void)it; feat_apply_look(); }
-static void variant_changed(item *it) { (void)it; int n = feat_film_nvar(cfg.look); if (cfg.film_var > n) cfg.film_var = n; feat_apply_look(); menu_toast(feat_status(), 1400); }
-static const char *inf_variant(item *it)
+static void native_changed(const item *it) { (void)it; feat_apply_native(); menu_toast(feat_status(), 2200); }
+static void engine_changed(const item *it) { (void)it; feat_apply_look(); }
+static void variant_changed(const item *it) { (void)it; int n = feat_film_nvar(cfg.look); if (cfg.film_var > n) cfg.film_var = n; feat_apply_look(); menu_toast(feat_status(), 1400); }
+static const char *inf_variant(const item *it)
 {
     (void)it; static char b[40];
     if (!feat_film_is_lut(cfg.look)) return "No film variants";
     if (!feat_film_nvar(cfg.look)) return "Only one scan";
     b[0] = 0; s_cat(b, cfg.film_var ? feat_film_var_name(cfg.look, cfg.film_var) : "Canonical"); return b;
 }
-static void grain_changed(item *it) { (void)it; feat_grain_changed(); menu_toast(feat_status(), 1400); }
+static void grain_changed(const item *it) { (void)it; feat_grain_changed(); menu_toast(feat_status(), 1400); }
 static const char *const GRAINS[] = {"Film default", "Off", "Low", "Standard", "High"};
 static const char *const GTYPE[] = {"Lumix", "Rough"};      /* G9G */
 static const char *const TEXT4[] = {"Off", "Low", "Standard", "High"};
-static item it_looks[] = {
+static const item it_looks[] = {
  {"Photo Styles", IT_HEADER, 0, -1, 0,0,0,0,0,0,0,0,0,0,0},   /* b21 (D.26): the camera-menu styles at the top, clearly visible */
  {"Cinelike D / V in Photo Style", IT_TOGGLE, FL_EXP, IC_LOCK_OPEN, &cfg.cinelike, 0,0, 0,0,0,0, native_changed, 0, "The firmware's hidden styles 8 and 9 in the camera's own menu", 0},
  {"L.Monochrome D in Photo Style", IT_TOGGLE, FL_EXP, IC_FILTER_B_AND_W, &cfg.lmonod, 0,0, 0,0,0,0, look_changed, 0, "The camera's L.Monochrome gets Panasonic's L.Monochrome D curve; its name stays L.Monochrome", 0},
@@ -172,22 +172,22 @@ static item it_looks[] = {
  {"Apply instantly", IT_TOGGLE, FL_EXP, IC_BOLT, &cfg.live, 0,0, 0,0,0,0, look_changed, 0, "Write tone and saturation into every frame (image-engine hook)", 0},
 };
 static const char *const BR4K[] = {"Camera (100)", "125 Mbps", "150 Mbps", "200 Mbps"};
-static const char *const GATE[] = {"Off", "4:3 24p", "16:9 wide"};   /* v9: 4:3 = 4128x3096 (kind 6), 16:9 = 4592x2584 full width (kind 8) */
-static void assist_changed2(item *it) { (void)it; feat_apply_assist(); }
-static void video_changed(item *it) { (void)it; feat_apply_video(); menu_toast(feat_status(), 2000); }
+static const char *const GATE[] = {"Off", "4:3 24p"};   /* 4:3 = 4128x3096 (kind 6); 16:9 wide (kind 8) lives under 4K 24p */
+static void assist_changed2(const item *it) { (void)it; feat_apply_assist(); }
+static void video_changed(const item *it) { (void)it; feat_apply_video(); menu_toast(feat_status(), 2000); }
 static const char *const VQN[] = {"Camera menu", "FHD 60p 200M ALL-I", "FHD 30p 200M ALL-I", "FHD 24p 200M ALL-I", "FHD 60p 100M", "FHD 30p 100M", "FHD 24p 100M", "FHD 60p 50M", "FHD 30p 50M"};   /* b28: HD 720 60p removed (AVCHD id) */
-static const char *const C24[] = {"Off", "24.00p (crop)", "23.98p full width", "24.00p full width"};
-static void sscan_changed(item *it) { (void)it; feat_apply_sscan(); menu_toast(feat_status(), 1800); }
-static void sscan_hz_changed(item *it) { (void)it; if (cfg.sscan) feat_apply_sscan(); }
-static const char *inf_sshz(item *it) { (void)it; static char b[20]; b[0] = 0; char *p = b + fmt_int(b, cfg.sscan_hz / 100); *p++ = '.'; *p++ = (char)('0' + cfg.sscan_hz / 10 % 10); *p++ = (char)('0' + cfg.sscan_hz % 10); *p = 0; s_cat(p, " Hz"); return b; }
+static const char *const C24[] = {"Off", "24.00p (crop)", "23.98p full width", "24.00p full width", "16:9 wide"};
+static void sscan_changed(const item *it) { (void)it; feat_apply_sscan(); menu_toast(feat_status(), 1800); }
+static void sscan_hz_changed(const item *it) { (void)it; if (cfg.sscan) feat_apply_sscan(); }
+static const char *inf_sshz(const item *it) { (void)it; static char b[20]; b[0] = 0; char *p = b + fmt_int(b, cfg.sscan_hz / 100); *p++ = '.'; *p++ = (char)('0' + cfg.sscan_hz / 10 % 10); *p++ = (char)('0' + cfg.sscan_hz % 10); *p = 0; s_cat(p, " Hz"); return b; }
 extern int og_uv; void og_uv_changed(void);
-static void uv_changed(item *it) { (void)it; og_uv_changed(); }
-static item it_video[] = {
+static void uv_changed(const item *it) { (void)it; og_uv_changed(); }
+static const item it_video[] = {
  {"Remove 29:59 limit", IT_TOGGLE, FL_EXP, IC_TIMER, &cfg.rec_limit_off, 0,0, 0,0,0,0, limit_changed, 0, "Patches the limit check in RAM; reverts at power cycle", 0},
  {"Hidden quality", IT_CHOICE, FL_EXP, IC_MOVIE_FILTER, &cfg.vq, VQN, N(VQN), 0,0,0,0, video_changed, 0, "Hidden encoder modes (MP4). Records fine; clips play on a computer, not in the camera. Set back to Camera menu before power-off", 0},
  {"4K bitrate (experimental)", IT_CHOICE, FL_EXP, IC_SPEED, &cfg.br4k, BR4K, N(BR4K), 0,0,0,0, video_changed, 0, "4K modes incl. 4K 24p and open gate: encoder target raised; needs a V60+ card. Experimental: may stop or block recording (then set Camera, or pull the battery). Camera at every start", 0},
- {"Open gate", IT_CHOICE, FL_EXP, IC_ASPECT_RATIO, &cfg.open_gate, GATE, N(GATE), 0,0,0,0, video_changed, 0, "Rec Quality 4K 24p first. 4:3 24p (4128x3096) needs Aspect Ratio 4:3; 16:9 wide is the full sensor width 4592x2584 (3840x2160 file, 23.98p) and works with any Aspect Ratio - photographs keep their own aspect. Not with 4K Photo", 0},
- {"4K 24p", IT_CHOICE, FL_EXP, IC_MOVIE_FILTER, &cfg.c24, C24, N(C24), 0,0,0,0, video_changed, 0, "Set Rec Quality 4K 24p first. 24.00p crop, or 23.98/24.00p full width (Aspect Ratio 16:9). Not with Open gate / Hidden quality", 0},
+ {"Open gate", IT_CHOICE, FL_EXP, IC_ASPECT_RATIO, &cfg.open_gate, GATE, N(GATE), 0,0,0,0, video_changed, 0, "Rec Quality 4K 24p + Aspect Ratio 4:3: 3328x2496 24p from the full sensor height (crop 1.11). Not with 4K Photo", 0},
+ {"4K 24p", IT_CHOICE, FL_EXP, IC_MOVIE_FILTER, &cfg.c24, C24, N(C24), 0,0,0,0, video_changed, 0, "Set Rec Quality 4K 24p first. 24.00p crop, 23.98/24.00p full width (16:9), or 16:9 wide (4592x2584, any photo aspect). Not with Open gate / Hidden quality", 0},
  {"Ultraviolet", IT_TOGGLE, FL_EXP, IC_VIGNETTE, &og_uv, 0,0, 0,0,0,0, uv_changed, 0, "Full-sensor open gate only: swaps the sensor's colour phase for a purple dream look", 0},
  {"Synchro Scan", IT_HEADER, 0, -1, 0,0,0,0,0,0,0,0,0,0,0},
  {"Synchro Scan", IT_TOGGLE, FL_EXP, IC_SHUTTER_SPEED, &cfg.sscan, 0,0, 0,0,0,0, sscan_changed, 0, "Creative Video mode: shutter 1/frequency to remove banding from screens and lights; the camera keeps showing its Tv", 0},
@@ -198,32 +198,36 @@ static item it_video[] = {
 static const char *const GUIDES[] = {"Off", "2.39:1", "2:1", "1.85:1", "16:9", "4:3", "1:1", "4:5", "9:16"};
 static const char *const DIM[] = {"Off", "20%", "40%", "60%", "80%", "Black"};
 static const char *const SAFE[] = {"Off", "90% (action)", "80% (title)"};
-static item it_over[] = {
+static const item it_over[] = {
  {"Frame guide", IT_CHOICE, FL_NEW, IC_CROP_FREE, &cfg.guides, GUIDES, N(GUIDES), 0,0,0,0, 0, 0, "Cinema and social-format frame lines over live view", 0},
  {"Outside the frame", IT_CHOICE, FL_NEW, IC_VIGNETTE, &cfg.guide_dim, DIM, N(DIM), 0,0,0,0, 0, 0, "Darkens the area the frame guide crops away. Tiles that would cover camera info leave a gap there", 0},
  {"Safe area", IT_CHOICE, FL_NEW, IC_CROP_FREE, &cfg.safe, SAFE, N(SAFE), 0,0,0,0, 0, 0, "Broadcast safe-area frame inside the picture (thirds and centre mark: use the camera's Guide Line / Center Marker)", 0},
 };
-static void ecm_changed(item *it) { (void)it; feat_apply_ecm(); menu_toast(feat_status(), 1600); }
-static item it_expo[] = {
+static void ecm_changed(const item *it) { (void)it; feat_apply_ecm(); menu_toast(feat_status(), 1600); }
+static const char *const LIVEND[] = {"Off", "ND4 (4)", "ND8 (8)", "ND16 (16)", "ND32 (32)", "ND64 (64)"};
+static void livend_changed(const item *it) { (void)it; feat_apply_livend(); menu_toast(feat_status(), 1800); }
+static const item it_expo[] = {
  {"Exposure comp. in M", IT_TOGGLE, FL_EXP, IC_EXPOSURE, &cfg.ecm, 0,0, 0,0,0,0, ecm_changed, 0, "Lets the camera's own exposure compensation work in M (useful with Auto ISO)", 0},
+ {"Sim ND (Multi Exp.)", IT_CHOICE, FL_EXP, IC_LAYERS, &live_nd, LIVEND, N(LIVEND), 0,0,0,0, livend_changed, 0, "Extends camera Multi Exp. (Auto Gain) in RAM to 4..64 frames; EEPROM untouched", 0},
+ {"Sim ND auto shoot", IT_TOGGLE, FL_EXP, IC_SHUTTER_SPEED, &live_nd_auto, 0,0, 0,0,0,0, livend_changed, 0, "After shot 1, auto-confirms Next and fires remaining frames. Press any key to stop", 0},
  G9P_EXPO_ITEMS,   /* G9P */
 };
-static item it_focus[] = {
+static const item it_focus[] = {
  G9P_FOCUS_ITEMS,   /* G9P */
 };
-static void camui_changed(item *it) { (void)it; feat_apply_camui(); menu_toast(feat_status(), 2000); }
+static void camui_changed(const item *it) { (void)it; feat_apply_camui(); menu_toast(feat_status(), 2000); }
 static const char *const CAMACC[] = {"Stock", "S9 colours", "+ flat images", "+ black background", "+ typeface", "Full S9 (rows)"};
 static const char *const THEMES[] = {"Lumix yellow", "Leica red", "Teal", "Mono"};
 static const char *const COMBO[] = {"Hold MENU", "Hold DISP.", "Hold Fn1"};
 static const char *const SPLASH[] = {"Off", "LED", "Screen", "LED + Screen"};   /* phase 3: cfg.splash */
 static const char *const MSTYLE[] = {"NOVA", "Lumix S9"};               /* S9: */
-static void s9_style_changed(item *it) { (void)it; menu_close(); menu_open(); }   /* S9: reopen in the chosen style */
+static void s9_style_changed(const item *it) { (void)it; menu_close(); menu_open(); }   /* S9: reopen in the chosen style */
 static const char *const ONOFF2[] = {"OFF", "ON"};                      /* S9: */
 static const char *const S9BAR[] = {"Yellow (S9)", "Amber"};            /* S9 (build 3) */
 static const char *lang_choices[NOVA_LANG_MAX + 1];
-static void lang_changed(item *it) { (void)it; i18n_tick(); pages_lang_names(); }
+static void lang_changed(const item *it) { (void)it; i18n_tick(); pages_lang_names(); }
 void pages_lang_names(void) { for (int i = 0; i <= NOVA_LANG_MAX && i < i18n_nlangs(); i++) lang_choices[i] = i18n_lang_name(i); }   /* native names the current fonts can draw */
-static item it_disp[] = {
+static const item it_disp[] = {
  {"Language", IT_CHOICE, 0, IC_APPS, &cfg.lang, lang_choices, NOVA_LANG_MAX + 1, 0,0,0,0, lang_changed, 0, "Auto follows the camera's language. Translations come from NOVALANG.BIN on the card; without it NOVA stays in English", 0},
 #ifndef NOVA_NO_S9                                                          /* S9: */
  {"Menu style", IT_CHOICE, 0, IC_APPS, &s9_enabled, MSTYLE, N(MSTYLE), 0,0,0,0, s9_style_changed, 0, "Lumix S9: a short MENU press opens one S9-style menu for camera settings and NOVA; holding MENU still opens this NOVA menu", 0},   /* S9: */
@@ -241,14 +245,14 @@ static item it_disp[] = {
  {"Red frame while recording", IT_TOGGLE, FL_EXP, IC_VIDEOCAM, &cfg.rec_frame2, 0,0, 0,0,0,0, 0, 0, "As on recent Lumix bodies", 0},
 };
 extern int ucam_hud_on, ucam_ui_on;   /* usbcam.c: NOVA.CFG webcam_hud; 1 while a stream runs (refreshed by ucam_poll) */
-static void act_webcam(item *it)       /* plain On/Off: On starts the basic stream (the PC app starts 1080p itself), Off stops any */
+static void act_webcam(const item *it)       /* plain On/Off: On starts the basic stream (the PC app starts 1080p itself), Off stops any */
 {
     int want = *it->val;
     if (want != feat_webcam_running()) feat_webcam_toggle();
     *it->val = feat_webcam_running();
     if (want && !*it->val) menu_toast(feat_status(), 2200);   /* only a refusal is reported */
 }
-static item it_tools[] = {
+static const item it_tools[] = {
 #ifdef NOVA_TEST
  {"Screenshot", IT_ACTION, FL_EXP, IC_SCREENSHOT_MONITOR, 0, 0,0, 0,0,0,0, act_shot, 0, "Save the screen overlay to the card as a BMP", 0},
 #endif
@@ -258,10 +262,10 @@ static item it_tools[] = {
  {"Webcam: camera HUD (experimental)", IT_TOGGLE, FL_EXP, IC_USB, &ucam_hud_on, 0,0, 0,0,0,0, 0, 0, "Adds the camera's HDMI on-screen info to the webcam picture. Experimental: may stop the stream after some seconds. Without HUD is the stable mode", 0},
  G9P_TOOLS_ITEMS,   /* G9P */
 };
-static const char *inf_shots(item *it) { (void)it; static char b[16]; fmt_int(b, (int)p_peek32(0x41e04)); return b; }
-static const char *inf_fw(item *it) { (void)it; return "1.2 + loader v6"; }
-static const char *inf_ver(item *it) { (void)it; return NOVA_VERSION; }
-static item it_about[] = {
+static const char *inf_shots(const item *it) { (void)it; static char b[16]; fmt_int(b, (int)p_peek32(0x41e04)); return b; }
+static const char *inf_fw(const item *it) { (void)it; return "1.2 + loader v6"; }
+static const char *inf_ver(const item *it) { (void)it; return NOVA_VERSION; }
+static const item it_about[] = {
  {"NOVA", IT_INFO, 0, IC_AUTO_AWESOME, 0, 0,0, 0,0,0,0, 0, 0, "Runs from the SD card, in RAM only. Battery out = gone.", inf_ver},
  {"Firmware", IT_INFO, 0, IC_MEMORY, 0, 0,0, 0,0,0,0, 0, 0, 0, inf_fw},
  {"Shutter count", IT_INFO, 0, IC_PHOTO_CAMERA, 0, 0,0, 0,0,0,0, 0, 0, "Releases counted by the camera since it was made", inf_shots},
@@ -275,7 +279,7 @@ static const page pg_disp = {"Interface", IC_MONITOR, it_disp, N(it_disp), 0};
 static const page pg_tools = {"Tools", IC_BUILD, it_tools, N(it_tools), 0};
 static const page pg_about = {"About", IC_INFO, it_about, N(it_about), 0};
 static const page *const TABS[] = {&pg_looks, &pg_video, &pg_expo, &pg_focus, &pg_over, &pg_disp, &pg_tools, &pg_about};
-static void theme_changed(item *it)
+static void theme_changed(const item *it)
 {
     (void)it;
     static const u32 acc[] = { RGB(255,196,0), RGB(226,36,44), RGB(40,200,190), RGB(236,236,240) };

@@ -375,7 +375,9 @@ int p_plain_shooting(void);
  *    or during the mode change; leaving the shooting screen ends the attempt;
  *  - a bounded burst (at most FIX_TRIES opens, 0.5 s apart), stopped by FIX_OPEN_FAILS consecutive open failures;
  *  - no periodic sweep any more; after FIX_BAD_BURSTS bursts without success the fixer is off until the next start. */
-#define FIX_SETTLE_MS  2000u
+#define FIX_SETTLE_MS  200u      /* v18: wait for nova_fs_ok() (FS_QUIET_MS=2000ms) before counting tries/open_fails;
+                                  * once the file gate opens AND the camera has been on plain shooting for FIX_SETTLE_MS,
+                                  * rewrite immediately without burning open_fails against the 2s quiet gate. */
 #define FIX_TRIES      6
 #define FIX_OPEN_FAILS 3
 #define FIX_BAD_BURSTS 3
@@ -386,6 +388,7 @@ int c24_fix_poll(void)
     u32 now = p_ticks();
     extern int og_is24c(void);
     extern int og_is24c23(void);
+    extern int nova_fs_ok(void);
     int on = c24_state == C24_2400_CROP || c24_state == C24_2400_FW || og_is24c() || og_is24c23() || c24_fix_extra;   /* + open gate via key 0x94; b32: + hidden FHD repair */
     if (on) active_until = now + 120000u;
     if (c24_fix_off) return 0;
@@ -395,15 +398,17 @@ int c24_fix_poll(void)
     if (!p_plain_shooting()) { settle_from = 0; if (now - fix_t > 30000u) pending = 0; return 0; }   /* playback / warning screen / mode change */
     if (!settle_from) { settle_from = now ? now : 1; next_try = now + FIX_SETTLE_MS; return 0; }
     if ((int)(next_try - now) > 0) return 0;
+    if (!nova_fs_ok()) return 0;                               /* wait for FS_QUIET_MS gate; do not burn tries/open_fails */
     int r = c24_fix_file(); c24_fix_dbg[6] = r; c24_fix_dbg[7]++; tries++;
     next_try = now + (r == 1 ? 1000u : 500u);
     open_fails = r == -2 ? open_fails + 1 : 0;
     int end = 0;
-    if (r == 1) { fixed_once = 1; return 1; }                  /* toast now, re-check in 1 s */
+    if (r == 1) { fixed_once = 1; bad_bursts = 0; return 1; }  /* toast now, re-check in 1 s */
     if (r == 2 && fixed_once) end = 1;                         /* still fixed after the close: done */
     else if (r == -5 || r == -6) end = 2;                      /* write refused */
-    else if (open_fails >= FIX_OPEN_FAILS || tries >= FIX_TRIES) end = 3;
-    if (end) { pending = 0; if (end != 1 && !fixed_once && ++bad_bursts >= FIX_BAD_BURSTS) c24_fix_off = 1; if (end == 1) bad_bursts = 0; }
+    else if (open_fails >= FIX_OPEN_FAILS) end = 3;            /* repeated real open failures after gate opened */
+    else if (tries >= FIX_TRIES) end = 4;                      /* burst done (e.g. file already playable), do not trip c24_fix_off */
+    if (end) { pending = 0; if ((end == 2 || end == 3) && !fixed_once && ++bad_bursts >= FIX_BAD_BURSTS) c24_fix_off = 1; if (end == 1) bad_bursts = 0; }
     return end == 2 ? r : 0;
 }
 /* [video-fix 3] the full-width sensor set alone (no aspect check, no quality change, c24_state untouched) for the
@@ -559,4 +564,157 @@ void ecm_poll(void)                       /* ~5-10 Hz from NOVA's loop */
         p_poke8(CAP_REC + 6, (u8)(b6 & ~0x10));
         p_ui_call(FN_EC_SET | 1, p_peek8(S_EC), 0, 0, 0);
     }
+}
+
+/* ------------------------------------------------------------------ 4. Live ND (Multi Exp.) */
+/* Pure RAM override of native Multiple Exposure target shot count (S_BASE + 0xff = 0x01f601c7, never touching
+ * EEPROM U 0x40017). The native engine (v1.3 0x2dad54) uses Q10 dynamic running-average Auto Gain and ping-pong
+ * double buffering with no hardcoded 4-frame ceiling. On exit or Live ND Off, S_BASE + 0xff is restored from U 0x40017. */
+#define ME_ACTIVE_ADDR 0x01f5d4f4u       /* ST_S2 + 0x42c: 0=off, 1=shooting, 2=overlay */
+#define ME_COUNT_ADDR  0x01f5d4f5u       /* ST_S2 + 0x42d: u8 shots taken so far */
+#define ME_LIMIT_RAM   (S_BASE + 0xffu)  /* 0x01f601c7: RAM target shot count */
+#define ME_LIMIT_U     0x00040017u       /* U-area stock setting (1..4), READ-ONLY by NOVA */
+#define ME_PROMPT_SEL  0x01f5fd82u       /* u16 post-shot prompt cursor: 0=Next, 1=Retake, 2=Exit */
+#if NOVA_FW == 13
+#define ME_PROMPT_FLAG 0x01d78d0cu       /* u8: 1 while Next/Retake/Exit prompt is shown */
+#define ME_FN_NEXT     0x00293e6cu       /* UI task: confirm Next in Multi Exp. prompt */
+#define ME_FN_EXIT     0x00293ddau       /* UI task: confirm Exit & save composite */
+#define ME_FN_SHUTTER  0x0021913eu       /* UI task: full-press shutter release handler */
+#define ME_EVT_ARG     0x01f56280u       /* UI key-event block passed to 0x21913e */
+#endif
+
+extern u32 nova_raw_keys(void);
+static const u8 ND_SHOTS[6] = { 0, 4, 8, 16, 32, 64 };
+static u8 nd_applied, nd_saved_lim, nd_auto_st, nd_last_cnt, nd_auto_en;
+static u32 nd_t0;
+static int nd_mode;
+
+enum { NDA_IDLE = 0, NDA_WAIT_REL, NDA_WAIT_PROMPT, NDA_WAIT_CLEAR, NDA_WAIT_SHOT, NDA_ABORT };
+
+static void nd_restore_ram(void)
+{
+    if (!nd_applied) return;
+    u8 orig = p_peek8(ME_LIMIT_U);
+    if (orig < 1 || orig > 4) orig = nd_saved_lim;
+    if (orig < 1 || orig > 4) orig = 2;
+    p_poke8(ME_LIMIT_RAM, orig);
+    nd_applied = 0;
+}
+
+static void nd_auto_stop(int abort_flag)
+{
+    nd_auto_st = abort_flag ? NDA_ABORT : NDA_IDLE;
+}
+
+void livend_set(int mode, int auto_on)
+{
+    nd_mode = (mode >= 0 && mode <= 5) ? mode : 0;
+    nd_auto_en = auto_on ? 1 : 0;
+    if (!nd_mode) { nd_auto_stop(0); nd_restore_ram(); }
+    else if (!nd_auto_en) nd_auto_stop(0);
+}
+
+int livend_hud_text(char *b)
+{
+    if (!nd_mode || p_peek8(ME_ACTIVE_ADDR) != 1) return 0;
+    u8 target = ND_SHOTS[nd_mode];
+    u8 cnt = p_peek8(ME_COUNT_ADDR);
+    char *p = b;
+    *p++ = 'N'; *p++ = 'D';
+    if (target >= 10) *p++ = (char)('0' + target / 10);
+    *p++ = (char)('0' + target % 10);
+    *p++ = ' ';
+    if (cnt >= 10) *p++ = (char)('0' + cnt / 10);
+    *p++ = (char)('0' + cnt % 10);
+    *p++ = '/';
+    if (target >= 10) *p++ = (char)('0' + target / 10);
+    *p++ = (char)('0' + target % 10);
+    if (nd_auto_st >= NDA_WAIT_PROMPT && nd_auto_st <= NDA_WAIT_SHOT) {
+        *p++ = ' '; *p++ = 'A'; *p++ = 'U'; *p++ = 'T'; *p++ = 'O';
+    } else if (nd_auto_st == NDA_ABORT) {
+        *p++ = ' '; *p++ = 'S'; *p++ = 'T'; *p++ = 'O'; *p++ = 'P';
+    }
+    *p = 0;
+    return 1;
+}
+
+void livend_poll(u32 now, int open)
+{
+    u8 act = p_peek8(ME_ACTIVE_ADDR);
+    if (!nd_mode || act != 1) {
+        nd_auto_stop(0);
+        nd_restore_ram();
+        return;
+    }
+    u8 target = ND_SHOTS[nd_mode];
+    if (!nd_applied) {
+        u8 cur = p_peek8(ME_LIMIT_RAM);
+        nd_saved_lim = (cur >= 1 && cur <= 4) ? cur : 2;
+        nd_applied = 1;
+    }
+    if (p_peek8(ME_LIMIT_RAM) != target) p_poke8(ME_LIMIT_RAM, target);
+
+#if NOVA_FW == 13
+    /* Auto shoot state machine (UI-task direct calls: bypasses fast GPIO shutter poll that clears injected K_HALF/K_FULL) */
+    if (!nd_auto_en || open) {
+        if (nd_auto_st != NDA_IDLE && nd_auto_st != NDA_ABORT) nd_auto_stop(0);
+        return;
+    }
+    u8 cnt = p_peek8(ME_COUNT_ADDR);
+    u32 raw = nova_raw_keys();
+    u8 prompt = p_peek8(ME_PROMPT_FLAG);
+
+    /* Any physical key press once auto-shoot is running immediately aborts and hands control back */
+    if (nd_auto_st >= NDA_WAIT_PROMPT && nd_auto_st <= NDA_WAIT_SHOT && raw) {
+        nd_auto_stop(1);
+        return;
+    }
+    switch (nd_auto_st) {
+    case NDA_IDLE:
+        if (cnt >= 1 && cnt < target && prompt) {
+            nd_last_cnt = cnt;
+            nd_auto_st = NDA_WAIT_REL;
+            nd_t0 = now;
+        }
+        break;
+    case NDA_WAIT_REL:
+        if (!raw && now - nd_t0 >= 80) {
+            nd_auto_st = NDA_WAIT_PROMPT;
+            nd_t0 = now;
+        } else if (now - nd_t0 > 10000) nd_auto_stop(1);
+        break;
+    case NDA_WAIT_PROMPT:
+        if (prompt && now - nd_t0 >= 30) {
+            if (cnt >= target) {
+                p_ui_call(ME_FN_EXIT | 1u, 0, 0, 0, 0);
+                nd_auto_st = NDA_IDLE;
+            } else {
+                p_ui_call(ME_FN_NEXT | 1u, 0, 0, 0, 0);
+                nd_auto_st = NDA_WAIT_CLEAR;
+                nd_t0 = now;
+            }
+        } else if (now - nd_t0 > 4000) nd_auto_stop(1);
+        break;
+    case NDA_WAIT_CLEAR:
+        if (!prompt && now - nd_t0 >= 120) {
+            p_ui_call(ME_FN_SHUTTER | 1u, ME_EVT_ARG, 0, 0, 0);
+            nd_auto_st = NDA_WAIT_SHOT;
+            nd_t0 = now;
+        } else if (now - nd_t0 > 5000) nd_auto_stop(1);
+        break;
+    case NDA_WAIT_SHOT:
+        if (cnt > nd_last_cnt && prompt) {
+            nd_last_cnt = cnt;
+            nd_auto_st = NDA_WAIT_PROMPT;
+            nd_t0 = now;
+        } else if (now - nd_t0 > 65000) {
+            nd_auto_stop(1);
+        }
+        break;
+    case NDA_ABORT:
+        break;
+    }
+#else
+    (void)now; (void)open;
+#endif
 }

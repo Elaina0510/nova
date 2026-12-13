@@ -63,7 +63,7 @@ enum { TK_NAT, TK_NOVA, TK_MY };
 static row_t rows[MAXROWS]; static int nrows;
 static sub_t subs[MAXSUBS]; static int nsubs;
 static tab_t tabs[8]; static int ntabs, tab_my = -1;
-static item *nv[NV_MAX]; static const page *nvpg[NV_MAX]; static int nnv;
+static const item *nv[NV_MAX]; static const page *nvpg[NV_MAX]; static int nnv;
 static nm_mymenu my;
 static int my_sub0, op_first = -1;             /* My Menu page sub-tabs (rebuilt), followed by "Edit My Menu" */
 static row_t myrows[NM_MY_MAX];
@@ -76,9 +76,9 @@ static int s_open, deleg, focus, cur_tab, cur_sub[8], cur_row[MAXSUBS], add_mode
 static u32 now, last, native_t0, fade_t0, toast_t0, toast_ms, values_t;
 static const char *toast_msg;
 static int ov, ov_sel, ov_scroll, ov_n, ov_row, ov_t0;
-static int num_val, num_orig; static item *num_it;
+static int num_val, num_orig; static const item *num_it;
 static const char *msg_text; static char msg_buf[160];
-static int cf_kind, cf_arg; static item *cf_item; static char cf_text[160];
+static int cf_kind, cf_arg; static const item *cf_item; static char cf_text[160];
 typedef struct { int kind; const page *pg; int sel, scroll, grab, grab_orig; const char *title; } sscreen;
 static sscreen ss[4]; static int ssp = -1;
 static spring sp_bar, sp_scroll; static int scroll_to;
@@ -245,7 +245,7 @@ static const char *nova_value(const item *it, char *b)
     case IT_TOGGLE: return it->val && *it->val ? "ON" : "OFF";
     case IT_CHOICE: if (it->val && it->choices && *it->val >= 0 && *it->val < it->nch) return it->choices[*it->val]; return "";
     case IT_INT: if (it->val) { int k = fmt_int(b, *it->val); if (it->unit) { b[k] = 0; s_cat(b, it->unit); } } return b;
-    case IT_INFO: case IT_ACTION: case IT_SUB: return it->info ? it->info((item *)it) : "";
+    case IT_INFO: case IT_ACTION: case IT_SUB: return it->info ? it->info(it) : "";
     }
     return "";
 }
@@ -266,7 +266,7 @@ static int nat_value(int i, char *b, int max)
     s_cpy(b, onoff_it(x->text), max); return 0;
 }
 static int nat_state(const row_t *r) { int s = nm_available(r->ref, r->wp); if (s < 0) s = nm_available(r->ref, r->wp ^ 1); return s; }
-static item *film_item(void) { for (int i = 0; i < nnv; i++) if (nv[i]->type == IT_SUB && nv[i]->sub && s_has(nv[i]->sub->title, "look")) return nv[i]; return 0; }
+static const item *film_item(void) { for (int i = 0; i < nnv; i++) if (nv[i]->type == IT_SUB && nv[i]->sub && s_has(nv[i]->sub->title, "look")) return nv[i]; return 0; }
 static void row_label(const row_t *r, char *b, int n)
 {
     switch (r->kind) {
@@ -289,7 +289,7 @@ static int row_value(const row_t *r, char *b, int n, int *gr, int *ch)
     *gr = 0; *ch = 0; b[0] = 0;
     switch (r->kind) {
     case RK_NAT: { int s = nat_state(r); *gr = s == NM_ST_GREY; return nat_value(r->ref, b, n); }
-    case RK_NOVA: { item *it = nv[r->ref]; char t[24]; const char *v = nova_value(it, t); s_cpy(b, v, n);
+    case RK_NOVA: { const item *it = nv[r->ref]; char t[24]; const char *v = nova_value(it, t); s_cpy(b, v, n);
         *gr = (it->flags & FL_RESEARCH) != 0; if (it->type == IT_SUB && !b[0]) *ch = 1; return b[0] ? 0 : -1; }
     case RK_FILM: { int f = cfg.look; if (f > 0 && f <= look_count()) s_cpy(b, look_get(f)->name, n); else s_cpy(b, "OFF", n); return 0; }
     case RK_LUT: { if (cfg.lut > 0 && cfg.lut <= n_luts) s_cpy(b, lut_name[cfg.lut - 1], n); else s_cpy(b, "OFF", n); return 0; }
@@ -327,14 +327,14 @@ static int add_row(int kind, int ref, int wp, const char *name, int match)
 { if (nrows >= MAXROWS) return -1; row_t *r = &rows[nrows]; r->kind = (u8)kind; r->ref = (short)ref; r->wp = (u8)wp; r->name = name; r->match = (u8)match; return nrows++; }
 static void add_sub(int tab, int icon, const char *name, int first, int count, int pagenum)
 { if (nsubs >= MAXSUBS) return; sub_t *s = &subs[nsubs++]; s->tab = (u8)tab; s->icon = (u8)icon; s->name = name; s->first = (short)first; s->count = (short)count; s->pagenum = (u8)pagenum; }
-static int nv_add(item *it, const page *pg) { if (nnv >= NV_MAX) return -1; nv[nnv] = it; nvpg[nnv] = pg; return nnv++; }
+static int nv_add(const item *it, const page *pg) { if (nnv >= NV_MAX) return -1; nv[nnv] = it; nvpg[nnv] = pg; return nnv++; }
 static u16 nova_key(const item *it) { u32 h = 5381; for (const char *s = it->label; *s; s++) h = h * 33 + (u8)*s; return (u16)(0x4000 | (h & 0x3fff)); }
 static int skip_nova(const item *it) { return it->type == IT_HEADER; }
 static void nova_page_rows(int tab, int icon, const char *name, const page *a, const page *b)
 {
     int first = nrows;
     const page *pp[2] = { a, b };
-    for (int k = 0; k < 2; k++) if (pp[k]) for (int i = 0; i < pp[k]->n; i++) { item *it = &pp[k]->items[i]; if (skip_nova(it)) continue; int r = nv_add(it, pp[k]); if (r >= 0) add_row(RK_NOVA, r, 0, 0, 2); }
+    for (int k = 0; k < 2; k++) if (pp[k]) for (int i = 0; i < pp[k]->n; i++) { const item *it = &pp[k]->items[i]; if (skip_nova(it)) continue; int r = nv_add(it, pp[k]); if (r >= 0) add_row(RK_NOVA, r, 0, 0, 2); }
     add_sub(tab, icon, name, first, nrows - first, 0);
 }
 static void build_mymenu(void)
@@ -368,16 +368,16 @@ typedef struct { const char *tab, *sub, *after, *label; } place_t;
 static const place_t PLACE[] = {
 #include "s9place.inc"
 };
-static item *find_item(const page *const *pg, int np, const char *label)
+static const item *find_item(const page *const *pg, int np, const char *label)
 {
-    for (int i = 0; i < np; i++) for (int k = 0; k < pg[i]->n; k++) { item *it = &pg[i]->items[k];
+    for (int i = 0; i < np; i++) for (int k = 0; k < pg[i]->n; k++) { const item *it = &pg[i]->items[k];
         if (it->type != IT_HEADER && s_eq(it->label, label)) return it;
         if (it->type == IT_SUB && it->sub) for (int m = 0; m < it->sub->n; m++) if (it->sub->items[m].type != IT_HEADER && s_eq(it->sub->items[m].label, label)) return &it->sub->items[m]; }
     return 0;
 }
 static const page *find_page_of(const page *const *pg, int np, const item *x)
 {
-    for (int i = 0; i < np; i++) for (int k = 0; k < pg[i]->n; k++) { item *it = &pg[i]->items[k]; if (it == x) return pg[i];
+    for (int i = 0; i < np; i++) for (int k = 0; k < pg[i]->n; k++) { const item *it = &pg[i]->items[k]; if (it == x) return pg[i];
         if (it->type == IT_SUB && it->sub) for (int m = 0; m < it->sub->n; m++) if (&it->sub->items[m] == x) return it->sub; }
     return 0;
 }
@@ -386,7 +386,7 @@ static void place_nova(const page *const *pg, int np, const char *tab, const cha
     for (unsigned k = 0; k < sizeof PLACE / sizeof PLACE[0]; k++) { const place_t *q = &PLACE[k];
         if (!q->label || !s_eq(q->tab, tab) || !s_eq(q->sub, sub)) continue;
         if (at_end ? q->after != 0 : !(after && q->after && s_eq(q->after, after))) continue;
-        item *it = find_item(pg, np, q->label); if (!it) continue;
+        const item *it = find_item(pg, np, q->label); if (!it) continue;
         int r = nv_add(it, find_page_of(pg, np, it)); if (r >= 0) add_row(RK_NOVA, r, 0, 0, 2); }
 }
 void s9_init(void)
@@ -408,12 +408,12 @@ void s9_init(void)
             int n0 = ntabs - 1;
             if (tl >= 0) {
                 int first = nrows; add_row(RK_FILM, 0, 0, 0, 2);
-                for (int i = 0; i < pg[tl]->n; i++) { item *it = &pg[tl]->items[i]; if (skip_nova(it)) continue;
+                for (int i = 0; i < pg[tl]->n; i++) { const item *it = &pg[tl]->items[i]; if (skip_nova(it)) continue;
                     if (it->type == IT_SUB && it->sub && s_has(it->sub->title, "librar")) { nv_add(it, pg[tl]); continue; }
                     if (s_has(it->label, "LUT")) continue; int r = nv_add(it, pg[tl]); if (r >= 0) add_row(RK_NOVA, r, 0, 0, 2); }
                 add_sub(n0, S9S_N_FILM, "Film Simulation", first, nrows - first, 0);
                 first = nrows; add_row(RK_LUT, 0, 0, 0, 2);
-                for (int i = 0; i < pg[tl]->n; i++) { item *it = &pg[tl]->items[i]; if (it->type != IT_SUB && s_has(it->label, "LUT") && !skip_nova(it)) { int r = nv_add(it, pg[tl]); if (r >= 0) add_row(RK_NOVA, r, 0, 0, 2); } }
+                for (int i = 0; i < pg[tl]->n; i++) { const item *it = &pg[tl]->items[i]; if (it->type != IT_SUB && s_has(it->label, "LUT") && !skip_nova(it)) { int r = nv_add(it, pg[tl]); if (r >= 0) add_row(RK_NOVA, r, 0, 0, 2); } }
                 add_sub(n0, S9S_N_LUT, "Real Time LUT", first, nrows - first, 0); }
             if (tv >= 0) nova_page_rows(n0, S9S_N_VIDEO, "Video", pg[tv], 0);
             if (te >= 0 || tf >= 0) nova_page_rows(n0, S9S_N_EXPO, te >= 0 && tf >= 0 ? "Exposure & Focus" : te >= 0 ? "Exposure" : "Focus", te >= 0 ? pg[te] : 0, te >= 0 && tf >= 0 ? pg[tf] : (te < 0 ? pg[tf] : 0));
@@ -541,7 +541,7 @@ static void popup_open(const row_t *r, int screen_row)
         for (int k = 0; k < it->val_count && ov_n < 64; k++) { const nm_value *v = nm_value_at(r->ref, k); int st = nm_value_available(r->ref, v->value);
             if (st == NM_ST_REMOVED || st == NM_ST_HIDDEN) continue; pop_vals[ov_n] = (short)v->value; pop_grey[ov_n] = st == NM_ST_GREY; if (v->value == cur) ov_sel = ov_n; ov_n++; } pop_kind = 0; }
     else if (r->kind == RK_OP) { pop_vals[0] = 1; pop_vals[1] = 0; pop_grey[0] = pop_grey[1] = 0; ov_n = 2; ov_sel = my.flags & 1 ? 0 : 1; pop_kind = 2; }
-    else { item *it = nv[r->ref]; pop_kind = 1;
+    else { const item *it = nv[r->ref]; pop_kind = 1;
         if (it->type == IT_TOGGLE) { pop_vals[0] = 1; pop_vals[1] = 0; pop_grey[0] = pop_grey[1] = 0; ov_n = 2; ov_sel = it->val && *it->val ? 0 : 1; }
         else for (int k = 0; k < it->nch && ov_n < 64; k++) { pop_vals[ov_n] = (short)k; pop_grey[ov_n] = 0; if (it->val && *it->val == k) ov_sel = ov_n; ov_n++; } }
     if (!ov_n) return;
@@ -576,17 +576,17 @@ static void popup_commit(void)
         opt_item = pop_r->ref; opt_val = (u16)pop_vals[k]; opt_done = 0; opt_t0 = now;   /* natm2: shown at once, confirmed by nm_poll */
         nm_refresh(); refresh_at = 0; }
     else if (pop_kind == 2) { my.flags = (u8)((my.flags & ~1) | (pop_vals[k] ? 1 : 0)); my_dirty = 1; }
-    else { item *it = nv[pop_r->ref]; if (it->val) { *it->val = pop_vals[k]; if (it->changed) it->changed(it); } }
+    else { const item *it = nv[pop_r->ref]; if (it->val) { *it->val = pop_vals[k]; if (it->changed) it->changed(it); } }
     cache_sub = -1;
 }
-static void num_open(item *it, int screen_row) { num_it = it; num_val = num_orig = *it->val; ov = OV_NUM; ov_row = screen_row; ov_t0 = (int)now; }
+static void num_open(const item *it, int screen_row) { num_it = it; num_val = num_orig = *it->val; ov = OV_NUM; ov_row = screen_row; ov_t0 = (int)now; }
 static void num_step(int d)
 {
     int st = num_it->step ? num_it->step : 1; num_val = clampi(num_val + d * st, num_it->min, num_it->max);
     if (*num_it->val != num_val) { *num_it->val = num_val; if (num_it->changed) num_it->changed(num_it); }      /* live, as the S9 adjust bars */
 }
 static void num_close(int ok) { if (!ok && *num_it->val != num_orig) { *num_it->val = num_orig; if (num_it->changed) num_it->changed(num_it); } ov = OV_NONE; cache_sub = -1; }
-static void confirm(int kind, int arg, item *it, const char *text) { cf_kind = kind; cf_arg = arg; cf_item = it; s_cpy(cf_text, text, sizeof cf_text); ov = OV_CONFIRM; ov_sel = 1; ov_t0 = (int)now; }
+static void confirm(int kind, int arg, const item *it, const char *text) { cf_kind = kind; cf_arg = arg; cf_item = it; s_cpy(cf_text, text, sizeof cf_text); ov = OV_CONFIRM; ov_sel = 1; ov_t0 = (int)now; }
 static void confirm_yes(void)
 {
     ov = OV_NONE;
@@ -604,11 +604,11 @@ static int screen_rows(const sscreen *s)
     if (s->kind == SS_DELCHOICE) return 2;
     return my.count;
 }
-static item *screen_item(const sscreen *s, int k) { for (int i = 0, n = 0; i < s->pg->n; i++) if (s->pg->items[i].type != IT_HEADER) { if (n == k) return &s->pg->items[i]; n++; } return 0; }
+static const item *screen_item(const sscreen *s, int k) { for (int i = 0, n = 0; i < s->pg->n; i++) if (s->pg->items[i].type != IT_HEADER) { if (n == k) return &s->pg->items[i]; n++; } return 0; }
 static void my_label(int k, char *b, int n) { row_label(&myrows[k], b, n); }
 /* ------------------------------------------------------------------ activation */
 static void delegate(int what, const page *pg) { deleg = 1; ov = OV_NONE; menu_delegate(what, pg, s9_back_from_nova); }
-static void nova_activate(item *it, int screen_row, const page *pg)
+static void nova_activate(const item *it, int screen_row, const page *pg)
 {
     (void)pg;
     if (it->flags & FL_RESEARCH) { msg(L2("Not available yet")); return; }
@@ -687,12 +687,12 @@ static void key_screen(u32 k)
         if (s->kind == SS_SORT && s->grab >= 0) { nm_my_move(&my, s->sel, to); my_changed(); }
         s->sel = to; return; }
     if (k & (K_MENU | K_RIGHT)) {
-        if (s->kind == SS_PAGE) { item *it = screen_item(s, s->sel); if (it) nova_activate(it, s->sel % SS_ROWS, s->pg); }
+        if (s->kind == SS_PAGE) { const item *it = screen_item(s, s->sel); if (it) nova_activate(it, s->sel % SS_ROWS, s->pg); }
         else if (s->kind == SS_SORT) { if (s->grab < 0) { s->grab = s->sel; s->grab_orig = s->sel; } else { s->grab = -1; s9_toast(L2("Order changed"), 900); } }
         else if (s->kind == SS_DEL) { char b[64]; my_label(s->sel, b, 64); (void)b; confirm(CF_MYDEL, s->sel, 0, L2("Delete this menu item?")); }
         else if (s->kind == SS_DELCHOICE) { if (s->sel == 0) { ss[ssp].kind = SS_DEL; ss[ssp].sel = 0; ss[ssp].title = ("Delete Item"); } else confirm(CF_MYDELALL, 0, 0, L2("Delete all My Menu items?")); }
     }
-    if (k & K_DISP && s->kind == SS_PAGE) { item *it = screen_item(s, s->sel); if (it && it->help) { s_cpy(msg_buf, it->help, sizeof msg_buf); ov_row = -1; ov = OV_HELP; } }
+    if (k & K_DISP && s->kind == SS_PAGE) { const item *it = screen_item(s, s->sel); if (it && it->help) { s_cpy(msg_buf, it->help, sizeof msg_buf); ov_row = -1; ov = OV_HELP; } }
 }
 static int help_from_screen;
 void s9_key(u32 k, u32 held)
@@ -1059,7 +1059,7 @@ static void draw_screen(void)
     for (int i = 0; i < SS_ROWS; i++) {
         int k = s->scroll + i, y = SS_TOP + i * SS_PITCH; if (k >= n) break; if (!band_hit(y, y + SS_PITCH)) continue;
         char l[64], v[40]; int vk = -1, gr = 0, sub = 0; l[0] = v[0] = 0;
-        if (s->kind == SS_PAGE) { item *it = screen_item(s, k); s_cpy(l, it->label, 64); char t[24]; s_cpy(v, nova_value(it, t), 40); vk = v[0] ? 0 : -1; gr = (it->flags & FL_RESEARCH) != 0; sub = it->type == IT_SUB; }
+        if (s->kind == SS_PAGE) { const item *it = screen_item(s, k); s_cpy(l, it->label, 64); char t[24]; s_cpy(v, nova_value(it, t), 40); vk = v[0] ? 0 : -1; gr = (it->flags & FL_RESEARCH) != 0; sub = it->type == IT_SUB; }
         else if (s->kind == SS_DELCHOICE) s_cpy(l, k ? "Delete All" : "Delete Item", 64);
         else my_label(k, l, 64);
         int sel = k == s->sel, grab = s->kind == SS_SORT && s->grab == k;

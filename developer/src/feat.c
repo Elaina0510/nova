@@ -53,10 +53,22 @@ static void rec_blend(const u8 *a, const u8 *b, int pct, u8 *out)      /* out = 
 int n_user_looks; static look user_looks[MAX_USER_LOOKS]; static char user_names[MAX_USER_LOOKS][17]; static short user_sat[MAX_USER_LOOKS];
 const look *look_get(int i) { return i <= n_looks ? &looks[i - 1] : &user_looks[i - 1 - n_looks]; }
 int look_count(void) { return n_looks + n_user_looks; }
+int cube_root_masks(u32 *gx3_mask, u32 *gxl_mask);
+static u32 root_gx3_mask = 0xffffffffu, root_gxl_mask = 0xffffffffu;
+static int root_mask_ready;
+static void root_masks_refresh(void)
+{
+    u32 m3 = 0xffffffffu, ml = 0xffffffffu;
+    if (cube_root_masks(&m3, &ml) == 0) { root_gx3_mask = m3; root_gxl_mask = ml; }
+    else { root_gx3_mask = 0xffffffffu; root_gxl_mask = 0xffffffffu; }
+    root_mask_ready = 1;
+}
 static void user_looks_scan(void)
 {
     static char path[] = "a:\\LOOK00.GXL"; u8 b[64]; n_user_looks = 0;
+    if (!root_mask_ready) root_masks_refresh();
     for (int i = 1; i <= MAX_USER_LOOKS; i++) {
+        if (!(root_gxl_mask & (1u << i))) continue;
         path[7] = (char)('0' + i / 10); path[8] = (char)('0' + i % 10);
         if (p_file_read(path, b, 64) != 64 || b[0] != 'G' || b[1] != 'X' || b[2] != 'L' || b[3] != '1') continue;
         look *L = &user_looks[n_user_looks]; char *nm = user_names[n_user_looks];
@@ -394,6 +406,8 @@ u32 og_aspect_want(void); int og_is169(void);   /* v6: this build's open gate as
 int c24_set(int mode); int c24_state_get(void); void c24_poll(void); int c24_reason_get(void); int c24_fix_poll(void);   /* expo.c (map/expo-timing.md, map/video-fix.md) */
 int sscan_set(u32 hz_x100); void sscan_off(void); void sscan_poll(void);
 void ecm_set(int on, int autoiso_only); void ecm_poll(void);
+void livend_set(int mode, int auto_on); void livend_poll(u32 now, int open); int livend_hud_text(char *b);
+int live_nd, live_nd_auto;
 static int og_suspended; static u8 og_resume_cnt;
 /* b29: the Creative Video dial code differs per body - the GX85 (this build) reads 0x11, the GX80 value the upstream
  * code was written against is 0x0d, and 0x12 is M/stills. Every Open Gate mode test uses this one constant; while the
@@ -403,34 +417,46 @@ static int og_suspended; static u8 og_resume_cnt;
  * cfg.open_gate (0 off / 1 4:3 / 2 16:9) instead of being a build constant. Everything that asks "which aspect does
  * this build need" (og_aspect_want, and so this file's pre_ok, the paused/resume text and og_set's -6) reads it. */
 extern volatile u32 og24_allow; int og_kind_get(void);
-static void og_mode_sync(void) { og24_allow = cfg.open_gate == 2 ? 8u : 6u; }
+static void og_mode_sync(void) { og24_allow = cfg.c24 == 4 ? 8u : 6u; }
 static void gate_apply(void)
 {
-    /* [video-fix 23] one choice: 4:3 24p from the full-height sensor readout, 4128x3096 window (opengate.c) */
+    /* [video-fix 23] 4:3 24p (kind 6, Open gate) and 16:9 wide (kind 8, moved under 4K 24p = 4) */
     static const char *const ERR[] = {"", "firmware bytes differ: not applied", "not while recording", "needs Rec Format MP4", "leave 4K Photo drive mode first",
         "", "set the camera's Aspect Ratio to 4:3 first", "set Rec Quality 4K 24p first", "", "switch 4K 24p off first", "disabled (og24_allow)", "window values invalid (og_fh_* / og_win_*)"};
     static char msg[80];
+    int cur = og_state(), was169 = og_is169();
+    if (cfg.open_gate && cfg.c24 == 4) {
+        if (cur && was169) { cfg.open_gate = 0; set_status("Open gate: switch 4K 24p off first"); return; }
+        if (cur && !was169) { cfg.c24 = 0; set_status("4K 24p: switch Open gate off first"); return; }
+        cfg.c24 = 0;
+    }
+    if (cfg.c24 == 4 && cfg.vq) { cfg.c24 = 0; set_status("4K 24p: set Hidden quality back to Camera menu first"); return; }
+    if (cfg.c24 == 4 && c24_state_get()) {
+        if (c24_set(0) < 0) { cfg.c24 = c24_state_get(); set_status("4K 24p: not while recording"); return; }
+    }
     og_mode_sync();                                                          /* menu value -> og24_allow (kind 6 / 8) */
-    int want = cfg.open_gate ? 1 : 0, cur = og_state();
+    int want = (cfg.open_gate || cfg.c24 == 4) ? 1 : 0;
     if (want && og_is24() && cur == want && og_kind_get() != (int)og24_allow) { og_set(0); cur = 0; }   /* 4:3 <-> 16:9 */
     if (!want) { og_suspended = 0; og_resume_cnt = 0; }
-    if (cur == want) { if (!want) set_status("Open gate off"); return; }
+    if (cur == want) { if (!want && !cfg.c24) set_status("Open gate off"); return; }
     int r = og_set(want);
-    if (r < 0) { og_suspended = 0; og_resume_cnt = 0; msg[0] = 0; char *q = s_cat(msg, tr("Open gate: "));
+    if (r < 0) { og_suspended = 0; og_resume_cnt = 0; msg[0] = 0; char *q = s_cat(msg, tr(cfg.c24 == 4 ? "4K 24p: " : "Open gate: "));
         if (r == -6) s_cat(q, og_aspect_want() == 0x300u ? "set the camera's Aspect Ratio to 16:9 first" : "set the camera's Aspect Ratio to 4:3 first");
         else s_cat(q, ERR[-r <= 11 && ERR[-r][0] ? -r : 1]);
-        cfg.open_gate = 0; set_status(msg); return; }
+        if (cfg.c24 == 4) cfg.c24 = 0; else cfg.open_gate = 0;
+        set_status(msg); return; }
     og_suspended = 0; og_resume_cnt = 0;
     og_refresh(want);
     extern int og_is24c(void);
-    set_status(!cfg.open_gate ? "Open gate off" : og_is169() ? "Open gate 16:9 full width on"
+    set_status(!want ? (was169 ? "4K 24p off: camera quality back to 4K 23.98p" : "Open gate off")
+             : og_is169() ? "4K 24p 16:9 full width on"
              : og_is24c() ? "Open gate 4:3 24.00p on" : "Open gate 4:3 23.98p on");
 }
-/* 4K 24p (expo.c): 1 = 24.00p stock crop, 2 = 23.98p full width, 3 = 24.00p full width. Mutually exclusive with open gate
- * (the full-width modes re-point the same readout row id 0x0d) and with the hidden-quality override (both select qids). */
+/* 4K 24p (expo.c): 1 = 24.00p stock crop, 2 = 23.98p full width, 3 = 24.00p full width; 4 = 16:9 wide (opengate.c kind 8). */
 static void c24_apply(void)
 {
     static const char *const OK[] = {"4K 24p off: camera quality back to 4K 23.98p", "4K 24.00p set: re-enter movie mode", "4K 23.98p full width set: re-enter movie mode", "4K 24.00p full width set: re-enter movie mode"};
+    if (cfg.c24 == 4) return;                                                /* handled by gate_apply() via opengate.c kind 8 */
     int cur = c24_state_get(); if (cur == cfg.c24) return;
     if (cfg.c24) {
         const char *why = og_state() > 0 ? "4K 24p: switch Open gate off first" : cfg.vq ? "4K 24p: set Hidden quality back to Camera menu first"
@@ -513,7 +539,7 @@ void feat_apply_video(void)
     u32 q = S_BASE + 0x1db;
     gate_apply();
     c24_apply();
-    if (cfg.vq > 0 && c24_state_get()) { cfg.vq = 0; set_status("Hidden quality: switch 4K 24p off first"); }
+    if (cfg.vq > 0 && (c24_state_get() || cfg.c24 == 4)) { cfg.vq = 0; set_status("Hidden quality: switch 4K 24p off first"); }
     if (cfg.vq > 0 && cfg.vq < (int)sizeof VQ_ID) {
         if (p_peek8(S_BASE + 0x15c) != 5) { set_status("Quality override needs Rec Format = MP4"); cfg.vq = 0; }
         else if (ql_install() < 0 || qv_install() < 0) { cfg.vq = 0; set_status("Hidden quality: camera quality checks not as expected, not applied"); }
@@ -531,6 +557,12 @@ void feat_apply_video(void)
 /* Synchro Scan (expo.c): exposure 1/(hz) s in Creative Video mode while the camera's Tv stays at the value it had when
  * switched on (the camera keeps showing that standard Tv; NOVA's chip shows the frequency) */
 void feat_apply_ecm(void) { ecm_set(cfg.ecm, 0); set_status(cfg.ecm ? "Exposure compensation in M: on (dial click as in P/A/S)" : "Exposure compensation in M: off"); }
+void feat_apply_livend(void)
+{
+    static const char *const L[] = { "Sim ND off", "Sim ND: ND4 (4 frames)", "Sim ND: ND8 (8 frames)", "Sim ND: ND16 (16 frames)", "Sim ND: ND32 (32 frames)", "Sim ND: ND64 (64 frames)" };
+    livend_set(live_nd, live_nd_auto);
+    set_status(L[(live_nd >= 0 && live_nd <= 5) ? live_nd : 0]);
+}
 void feat_apply_sscan(void)
 {
     if (!cfg.sscan) { sscan_off(); set_status("Synchro Scan off"); return; }
@@ -711,8 +743,10 @@ static void luts_scan_card(void)
     n_luts = n_pack_luts + N_VLOG_LUTS; if (n_luts > MAXLUT) n_luts = MAXLUT;
     cube_cache_reset();                                                  /* b24: converted again in the background */
     first_gx3 = n_luts;
+    root_masks_refresh();
     static char path[] = "a:\\LUT00.GX3"; static u8 hd2[16];
     for (int i = 1; i <= 16 && n_luts < MAXLUT; i++) {
+        if (!(root_gx3_mask & (1u << i))) continue;
         path[6] = (char)('0' + i / 10); path[7] = (char)('0' + i % 10);
         if (p_fopen(path)) continue;
         if (p_fread(hd2, 16) == 16 && hd2[0] == 'G' && hd2[1] == 'X' && hd2[2] == '3' && hd2[3] == 'L') {
@@ -969,11 +1003,30 @@ int feat_vlog_companion(int lk)
 {
     if (lk <= 0 || lk > look_count()) return -1;
     const char *n = look_get(lk)->name;
-    if (lk <= n_looks) { if (pfx(n, "V-Log L (709")) return VLOG_LIFT; if (pfx(n, "V-Log L") && !n[7]) return VLOG_VGO; return -1; }
+    if (lk <= n_looks) { if (pfx(n, "V-Log L (709")) return VLOG_LIFT; if (pfx(n, "V-Log L") && !n[7]) return VLOG_VGO; if (pfx(n, "C-Log 1")) return CLOG1_LIFT; return -1; }
     if (pfx(n, "VLogL")) return has_sub(n, "VG") ? VLOG_VGO : VLOG_LIFT;
     return -1;
 }
 static int auto_look, auto_lut, lut_before;
+static int byp_look, byp_lut;                                            /* home AF/AE shortcut: saved look + LUT pair */
+int feat_looks_can_restore(void) { return (byp_look > 0 && byp_look <= look_count()) || (byp_lut > 0 && byp_lut <= n_luts); }
+int feat_looks_toggle(int defer)
+{
+    if (cfg.look || cfg.lut) {
+        byp_look = cfg.look; byp_lut = cfg.lut;
+        cfg.look = 0; cfg.lut = 0; stash_on = 0; auto_look = 0; auto_lut = 0;
+        if (defer) feat_look_defer(); else feat_apply_look();
+        return 0;
+    }
+    if (!feat_looks_can_restore()) return -1;
+    cfg.look = (byp_look > 0 && byp_look <= look_count()) ? byp_look : 0;
+    cfg.lut  = (byp_lut > 0 && byp_lut <= n_luts) ? byp_lut : 0;
+    stash_on = 0;
+    int comp = feat_vlog_companion(cfg.look);
+    if (comp >= 0) { auto_look = cfg.look; auto_lut = n_pack_luts + comp + 1; } else { auto_look = 0; auto_lut = 0; }
+    if (defer) feat_look_defer(); else feat_apply_look();
+    return 1;
+}
 static void companion_lut(void)
 {
     int comp = feat_vlog_companion(cfg.look);
@@ -1129,6 +1182,7 @@ int feat_chip_text(char *b)
         return 6 | (a << 8); } }
     if (note_until && (int)(now - note_until) < 0) { s_cat(b, note_txt); return 3; }
     note_until = 0;
+    if (livend_hud_text(b)) return 1;
     if (cfg.hud && cfg.sscan) { feat_sscan_text(b); if (cfg.look) { s_cat(b, "  ·  "); s_cat(b, look_get(cfg.look)->name); } return 1; }   /* Synchro Scan first: the camera shows the standard Tv */
     if (cfg.hud && (cfg.look || (cfg.lut > 0 && cfg.lut <= n_luts) || tone_active() || cfg.rec_limit_off)) {
         s_cat(b, cfg.look ? look_get(cfg.look)->name : (tone_active() ? "Tone" : "")); if (cfg.look && tone_active()) s_cat(b, tr(" +tone"));
@@ -1220,17 +1274,17 @@ void feat_screenshot(void)
     X(cm_s0,-100,100) X(cm_s1,-100,100) X(cm_s2,-100,100) X(cm_s3,-100,100) X(cm_s4,-100,100) X(cm_s5,-100,100) X(cm_s6,-100,100) X(cm_s7,-100,100) \
     X(film_var,0,4) X(grain,0,4) X(grain_type,0,1) X(lmonod,0,1) X(sscan_hz,2400,100000) X(cm_h0,-24,24) X(cm_h1,-24,24) X(cm_h2,-24,24) X(cm_h3,-24,24) X(cm_h4,-24,24) X(cm_h5,-24,24) X(cm_h6,-24,24) X(cm_h7,-24,24) \
     X(lut,0,MAXLUT) X(live,0,1) X(texture,0,3) X(cinelike,0,1) X(alc_off,0,1) X(ecm,0,1) X(cam_accent,0,5) \
-    X(vq,0,8) X(br4k,0,3) X(open_gate,0,2) X(c24,0,3) X(sscan,0,1) X(lang,0,NOVA_LANG_MAX)
+    X(vq,0,8) X(br4k,0,3) X(open_gate,0,1) X(c24,0,4) X(sscan,0,1) X(lang,0,NOVA_LANG_MAX)
 extern int og_uv; void og_uv_changed(void);
 /* settings that are not fields of cfg: {key, variable, min, max, default} */
 #define EXTRA_ITEMS(X) X(touch_ctl, menu_touch_on, 0, 1, 1) X(og_uv, og_uv, 0, 1, 0) X(webcam_hud, ucam_hud_on, 0, 1, 0) \
-    X(film_wb, film_wb_on, 0, 1, 1) X(wb_ab, wb_shift_ab, -12, 12, 0) X(wb_gm, wb_shift_gm, -12, 12, 0)
+    X(film_wb, film_wb_on, 0, 1, 1) X(wb_ab, wb_shift_ab, -12, 12, 0) X(wb_gm, wb_shift_gm, -12, 12, 0) X(live_nd, live_nd, 0, 5, 0) X(live_nd_auto, live_nd_auto, 0, 1, 0)
 static config cfg_def;                                    /* the defaults, for out-of-range values */
 void feat_defaults(void)
 {
     p_memset(&cfg, 0, sizeof cfg);
     p_memset(film_fav, 0, sizeof film_fav); film_fav0 = 0; n_lut_fav = 0; n_rec = 0;   /* favourites + recent start empty */
-    cfg.look_strength = 100; cfg.look_colour = 1; auto_look = auto_lut = 0; stash_on = 0; cfg.opacity = 100; cfg.guide_color = 0; cfg.guide_dim = 2; cfg.hud = 1; cfg.splash = 3; cfg.sscan_hz = 5000;
+    cfg.look_strength = 100; cfg.look_colour = 1; auto_look = auto_lut = 0; byp_look = byp_lut = 0; stash_on = 0; cfg.opacity = 100; cfg.guide_color = 0; cfg.guide_dim = 2; cfg.hud = 1; cfg.splash = 3; cfg.sscan_hz = 5000;
     cfg.touch = 1;    /* touch pass (night 4): the touch hook is installed by default (not stored in NOVA.CFG); Interface > Touch control (menu_touch_on) only makes the menus ignore taps, the hook stays so nothing leaks to the camera */
     g9p_defaults();   /* G9P */
     p_memcpy(&cfg_def, &cfg, sizeof cfg);
@@ -1380,6 +1434,7 @@ static void cfg_parse(char *buf)
 #define X(k, var, lo, hi, def) if (keyeq(l, #k, kl)) var = (bad || v < (lo) || v > (hi)) ? (def) : v;
             EXTRA_ITEMS(X)
 #undef X
+            if (kl == 9 && keyeq(l, "open_gate", 9) && !bad && v == 2) { cfg.open_gate = 0; cfg.c24 = 4; }
             if (keyeq(l, "lutname", kl)) { int k = 0; for (const char *r = e + 1; *r && *r != '\n' && *r != '\r' && k < 19; r++) lutname[k++] = *r; lutname[k] = 0; }
             if (kl == 8 && keyeq(l, "favfilm0", 8)) { film_fav0 = (unsigned char)(v != 0); }
             if (kl == 7 && keyeq(l, "favfilm", 7)) { for (int i = 0; i < FILM_FAV_BYTES; i++) film_fav[i] = (unsigned char)((hexv(e[1 + i * 2]) << 4) | hexv(e[2 + i * 2])); }
@@ -1414,7 +1469,7 @@ void feat_reset_all(void)
 {
     p_file_remove(CFG_PATH); p_file_remove(NEW_PATH);
     feat_defaults(); s9_cfg_defaults();
-    feat_apply_look(); feat_apply_rec_limit(); feat_apply_video(); feat_apply_sscan(); feat_apply_ecm(); feat_apply_assist(); feat_apply_native(); feat_apply_camui();
+    feat_apply_look(); feat_apply_rec_limit(); feat_apply_video(); feat_apply_sscan(); feat_apply_ecm(); feat_apply_livend(); feat_apply_assist(); feat_apply_native(); feat_apply_camui();
     feat_grain_changed(); og_uv_changed();
     as_seen = as_written = fnv(nova_scratch, cfg_serialize(nova_scratch)); as_force = 0;
     set_status("NOVA settings reset; NOVA.CFG removed");
@@ -1438,6 +1493,7 @@ void feat_boot_apply(void)
     if (cfg.cinelike) feat_apply_native();
     if (cfg.alc_off) feat_apply_assist();
     if (cfg.ecm) feat_apply_ecm();
+    if (live_nd) livend_set(live_nd, live_nd_auto);
     if (cfg.cam_accent) feat_apply_camui();
     cfg.br4k = 0;                                                      /* 1.0: 4K bitrate (experimental) is never re-applied at start: Camera */
     int w_og = cfg.open_gate, w_c24 = cfg.c24, w_vq = cfg.vq, w_ss = cfg.sscan; boot_note[0] = 0;
@@ -1446,7 +1502,7 @@ void feat_boot_apply(void)
     else if (w_og || w_c24 || w_vq) cfg.open_gate = cfg.c24 = cfg.vq = 0;
     if (w_ss) feat_apply_sscan();
     { void feat_cs_boot(void); feat_cs_boot(); void feat_vq_boot_check(void); feat_vq_boot_check(); }                        /* b21 (F.43): camera settings reloaded if they differ from the file */
-    if (og_uv && cfg.open_gate) og_uv_changed();
+    if (og_uv && (cfg.open_gate || cfg.c24 == 4)) og_uv_changed();
     { char *p = boot_note; int n = 0;
       if (w_og && !cfg.open_gate) { p = s_cat(p, tr("Open gate")); n++; }
       if (w_c24 && !cfg.c24) { if (n++) p = s_cat(p, ", "); p = s_cat(p, tr("4K 24p")); }
@@ -1465,6 +1521,7 @@ void step_max(int id, u32 t0) { extern int menu_is_open(void); u32 d = p_ticks()
 void feat_tick(u32 now, int open)
 {
     g9p_tick(now, open);   /* G9P */
+    livend_poll(now, open);
     /* b28: a film loaded or unloaded from the menu is applied HERE, after the menu let go of the screen; running the
      * apply inside the key handler killed the menu and the key hook on the GX85. */
     { extern int menu_compact(void); if (look_pending && (!open || menu_compact())) { look_pending = 0; feat_apply_look(); } }
@@ -1473,7 +1530,7 @@ void feat_tick(u32 now, int open)
       (void)key_t; if (!open) { u32 t0 = p_ticks(); cube_cache_step(); step_max(3, t0); } }   /* b26: never while a menu is open */
     { static u32 lt; if (nova_running() && now - lt >= 500) { lt = now; int l0 = i18n_lang(); i18n_tick(); if (i18n_lang() != l0) { extern void pages_lang_names(void); pages_lang_names(); } } }   /* phase 4: Auto follows the camera */
     static u32 slow; if (now - slow >= 150) { slow = now; c24_poll();
-        if (!c24_state_get() && cfg.c24) {             /* [video-fix] say why it was undone */
+        if (!c24_state_get() && cfg.c24 && cfg.c24 != 4) {             /* [video-fix] say why it was undone */
             int why = c24_reason_get(); cfg.c24 = 0;
             set_status(why == 1 ? "4K 24p off: Rec Quality was changed" : why == 2 ? "4K 24p off: the camera did not keep Rec Quality 4K 24p (qid 0x28)"
                      : why == 3 ? "4K 24p off: the camera UI did not run the quality change (close the menu and retry)" : "4K 24p off");
@@ -1493,7 +1550,8 @@ void feat_tick(u32 now, int open)
              * in opengate.c, so the stills preview, the photographs and the LV frame are untouched. */
             int pre_ok = (og_video_ok() || !og_aspect_want()) && !c24_state_get() && p_peek8(S_BASE + 0x15c) == 5 && !og_drive_4kphoto()
                 && (!og_aspect_want() || (p_peek16(0x01f5d0c8u + 0x34e) & 0xf00u) == og_aspect_want()) && p_peek8(S_BASE + 0x1db) == 0x28u;
-            if (!cfg.open_gate) {
+            int og_cfg = cfg.open_gate || cfg.c24 == 4;
+            if (!og_cfg) {
                 if (og_is24()) { og_set(0); if (og_video_ok()) og_refresh(0); }
                 og_suspended = 0; og_resume_cnt = 0;
             } else if (og_is24() && !pre_ok) {
@@ -1503,7 +1561,7 @@ void feat_tick(u32 now, int open)
                 if (og_video_ok() && pre_ok) {
                     if (++og_resume_cnt >= 2) {
                         og_resume_cnt = 0;
-                        if (og_set(1) == 0) { og_suspended = 0; og_refresh(1); set_status(og_is169() ? "Open gate 16:9 full width active" : "Open gate 4:3 active"); menu_toast(feat_status(), 2000); }
+                        if (og_set(1) == 0) { og_suspended = 0; og_refresh(1); set_status(og_is169() ? "4K 24p 16:9 full width active" : "Open gate 4:3 active"); menu_toast(feat_status(), 2000); }
                     }
                 } else og_resume_cnt = 0;
             } else if (c24_state_get()) { og_suspended = 0; cfg.open_gate = 0; }

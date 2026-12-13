@@ -464,7 +464,7 @@ static void mailbox_service(void)
  *   4. "ready" written UP_SETTLE_MS after the bring-up finished with the HUD composing (b19; was READY_CONFIRM_MS = 10 s,
  *      so a normal power-off in between made the next start a false skip); stage READY still follows after 10 s.
  * The PC mailbox is served from the first moment (payload build), so a camera that never reaches step 1 stays reachable. */
-#define READY_STABLE_MS 600
+#define READY_STABLE_MS 150
 #define READY_CONFIRM_MS 10000
 #define UP_SETTLE_MS     2000              /* b19: NOVA.RUN "ready" this long after the bring-up (features applied), once the HUD composed a frame */
 #define UP_SETTLE_MAX_MS 5000              /* ... or this long after the bring-up without a composed frame */
@@ -486,7 +486,7 @@ static int fw_ready(void)
 static int key_hook_site_ok(void) { return p_peek32(KEY_SITE) == 0xfed2f7ffu; }   /* bl 0x164f82, original */
 int nova_running(void) { return nova_boot.stage >= NB_RUNNING && nova_boot.stage < NB_SKIPPED; }
 int feat_boot_chip_pending(void);
-static void boot_pump(void) { if (feat_boot_chip_pending()) {   /* b19: also before the HUD composes (installs it) */ for (int i = 0; i < 3; i++) { ovl_tick(sys_ticks()); boot_led_tick(sys_ticks()); dly_tsk(30); } } }   /* let the GUI task present a frame of the chip */
+static void boot_pump(void) { if (feat_boot_chip_pending()) { ovl_tick(sys_ticks()); boot_led_tick(sys_ticks()); dly_tsk(10); } }   /* fast single-frame pump */
 static void nova_bringup(int first)
 {
     nova_boot.stage = NB_INIT; nova_boot.t_init = sys_ticks(); boot_led(NB_INIT);
@@ -498,7 +498,7 @@ static void nova_bringup(int first)
     if (!first) { extern void can_lease_forget(void); lease_forget(); can_lease_forget(); }
     if (key_hook_site_ok()) S.hook_ok = (u32)install_key_hook();        /* original bytes checked (also after a warm restart) */
     else if (!first && (p_peek16(KEY_SITE) & 0xf800) == 0xf000) S.hook_ok = 1;   /* our own bl survived a warm restart */
-    boot_progress(2); boot_pump();
+    boot_progress(2);
     nova_boot.stage = NB_RUNNING; nova_boot.t_running = sys_ticks();
     if (first) feat_boot_apply();                                        /* settings from NOVA.CFG (feat.c: what is and is not re-applied) */
     boot_progress(3); boot_led(NB_RUNNING);                             /* done: "NOVA ready" chip, LED on for 0.6 s */
@@ -516,7 +516,7 @@ static void nova_task(u32 exinf)
         else disp_since = 0;
         if (fw_ready()) { if (!stable_since) stable_since = t ? t : 1; if (t - stable_since >= READY_STABLE_MS) break; }
         else stable_since = 0;
-        boot_led_tick(t); dly_tsk(20);
+        boot_led_tick(t); dly_tsk(10);
     }
     nova_boot.t_lv = sys_ticks();
     if (nova_boot.stage != NB_SAFE) {

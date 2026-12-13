@@ -6,10 +6,10 @@ struct page;
 typedef struct item {
     const char *label; u8 type, flags; i16 icon;
     int *val; const char *const *choices; int nch; int min, max, step; const char *unit;
-    void (*changed)(struct item *); const struct page *sub; const char *help;
-    const char *(*info)(struct item *);                      /* dynamic value text for IT_INFO / IT_ACTION */
+    void (*changed)(const struct item *); const struct page *sub; const char *help;
+    const char *(*info)(const struct item *);                      /* dynamic value text for IT_INFO / IT_ACTION */
 } item;
-typedef struct page { const char *title; i16 icon; item *items; int n; void (*side)(const struct page *, int sel, int x, int y, int w, int h);
+typedef struct page { const char *title; i16 icon; const item *items; int n; void (*side)(const struct page *, int sel, int x, int y, int w, int h);
                       const char *sub; } page;               /* sub: optional subtitle under the page title (added; may be left out) */
 typedef struct { u32 bg, rail, row, row_sel, text, dim, accent, accent_text, warn, ok, line; } theme;
 extern theme T;
