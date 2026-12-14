@@ -118,6 +118,22 @@ static int find(const font *f, unsigned cp)
     return -1;
 }
 static int qmark(const font *f) { for (int i = 0; i < f->n; i++) if (f->cp[i] == '?') return i; return 0; }
+static int fallback_gi(const font *f, unsigned cp)
+{
+    unsigned alt = 0;
+    switch (cp) {
+    case 0x00d7: alt = 'x'; break;
+    case 0x00b1: alt = '+'; break;
+    case 0x2039: alt = '<'; break;
+    case 0x203a: alt = '>'; break;
+    case 0x00b7: alt = '.'; break;
+    case 0x201c: case 0x201d: alt = '"'; break;
+    case 0x2026: alt = '.'; break;
+    default: break;
+    }
+    if (alt) { int gi = find(f, alt); if (gi >= 0) return gi; }
+    return qmark(f);
+}
 static const comp *comp_of(const font *f, unsigned cp)
 {
     int lo = 0, hi = f->ncomp;
@@ -127,9 +143,9 @@ static const comp *comp_of(const font *f, unsigned cp)
 static unsigned next_cp(const char **s)
 {
     const u8 *p = (const u8 *)*s; unsigned c = *p++;
-    if (c >= 0xf0) { c = ((c & 7) << 18) | ((p[0] & 63) << 12) | ((p[1] & 63) << 6) | (p[2] & 63); p += 3; }
-    else if (c >= 0xe0) { c = ((c & 15) << 12) | ((p[0] & 63) << 6) | (p[1] & 63); p += 2; }
-    else if (c >= 0xc0) { c = ((c & 31) << 6) | (p[0] & 63); p += 1; }
+    if (c >= 0xf0 && p[0] && p[1] && p[2]) { c = ((c & 7) << 18) | ((p[0] & 63) << 12) | ((p[1] & 63) << 6) | (p[2] & 63); p += 3; }
+    else if (c >= 0xe0 && p[0] && p[1]) { c = ((c & 15) << 12) | ((p[0] & 63) << 6) | (p[1] & 63); p += 2; }
+    else if (c >= 0xc0 && p[0]) { c = ((c & 31) << 6) | (p[0] & 63); p += 1; }
     *s = (const char *)p; return c;
 }
 static int kern_of(const font *f, int a, int b)
@@ -197,7 +213,7 @@ static int text16(const font *f, int x, int ytop, const char *s, u32 c, int trac
         if (gi < 0) {
             const comp *cm = f->ncomp ? comp_of(f, cp) : 0;
             if (cm) { gi = cm->base; mg = f->cmark[cm->mark]; mg.bx = cm->bx; mg.by = cm->by; mk = &mg; }
-            else { const glyph *eg = i18n_glyph(f, cp, &blob); if (!eg) { gi = qmark(f); blob = asset_blob; } else { g = eg; goto have; } }
+            else { const glyph *eg = i18n_glyph(f, cp, &blob); if (!eg) { gi = fallback_gi(f, cp); blob = asset_blob; } else { g = eg; goto have; } }
         }
         g = &f->g[gi];
     have:
@@ -226,7 +242,7 @@ static const char *fit(const font *f, const char *s, int track, int maxw, char *
 {
     if (raw_w(f, s, track) <= maxw) return s;
     int k = 0; while (s[k] && k < n - 5) { buf[k] = s[k]; k++; }
-    while (k > 0 && ((u8)buf[k] & 0xc0) == 0x80) k--;                 /* never cut inside a UTF-8 sequence */
+    if (s[k] && ((u8)s[k] & 0xc0) == 0x80) { while (k > 0 && ((u8)buf[k - 1] & 0xc0) == 0x80) k--; if (k > 0) k--; }   /* never cut inside a UTF-8 sequence */
     for (;;) {
         while (k > 0 && buf[k - 1] == ' ') k--;
         buf[k] = (char)0xe2; buf[k + 1] = (char)0x80; buf[k + 2] = (char)0xa6; buf[k + 3] = 0;   /* ellipsis */

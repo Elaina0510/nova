@@ -93,7 +93,15 @@ static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v;
 static int s_len(const char *s) { int n = 0; while (s[n]) n++; return n; }
 static int s_eq(const char *a, const char *b) { while (*a && *a == *b) a++, b++; return *a == *b; }
 static int s_has(const char *s, const char *w) { for (; s && *s; s++) { int i = 0; while (w[i] && s[i] && (s[i] | 32) == (w[i] | 32)) i++; if (!w[i]) return 1; } return 0; }
-static void s_cpy(char *d, const char *s, int n) { int i = 0; if (s) while (s[i] && i < n - 1) { d[i] = s[i]; i++; } d[i] = 0; }
+static void s_cpy(char *d, const char *s, int n)
+{
+    int i = 0;
+    if (s && n > 0) {
+        while (s[i] && i < n - 1) { d[i] = s[i]; i++; }
+        if (s[i] && ((u8)s[i] & 0xc0) == 0x80) { while (i > 0 && ((u8)d[i - 1] & 0xc0) == 0x80) i--; if (i > 0) i--; }
+    }
+    if (n > 0) d[i] = 0;
+}
 /* phase 4: texts are translated by tr() (i18n.c) inside txt(); the Italian S9 names (s9names.inc) and the Italian of the
  * former L2() pairs live in lang/it.txt now. L2 stays as a marker of the S9 menu's own texts (English only here). */
 #define L2(en) (en)
@@ -115,9 +123,9 @@ static int find_g(const font *f, unsigned cp)
 static unsigned next_cp(const char **s)
 {
     const u8 *p = (const u8 *)*s; unsigned c = *p++;
-    if (c >= 0xf0) { c = ((c & 7) << 18) | ((p[0] & 63) << 12) | ((p[1] & 63) << 6) | (p[2] & 63); p += 3; }
-    else if (c >= 0xe0) { c = ((c & 15) << 12) | ((p[0] & 63) << 6) | (p[1] & 63); p += 2; }
-    else if (c >= 0xc0) { c = ((c & 31) << 6) | (p[0] & 63); p += 1; }
+    if (c >= 0xf0 && p[0] && p[1] && p[2]) { c = ((c & 7) << 18) | ((p[0] & 63) << 12) | ((p[1] & 63) << 6) | (p[2] & 63); p += 3; }
+    else if (c >= 0xe0 && p[0] && p[1]) { c = ((c & 15) << 12) | ((p[0] & 63) << 6) | (p[1] & 63); p += 2; }
+    else if (c >= 0xc0 && p[0]) { c = ((c & 31) << 6) | (p[0] & 63); p += 1; }
     *s = (const char *)p; return c;
 }
 static int kern16(const font *f, int a, int b) { if (!f->kp) return 0; for (int i = f->ks[a]; i < f->ks[a + 1]; i++) if (f->kp[i].b == b) return f->kp[i].k; return 0; }
@@ -175,7 +183,9 @@ static int txt_raw(const font *f, int x, int base, const char *s, u32 c, int sx,
     int pen = x * 16, prev = -1, ytop = base - f->ascent * sy / 256;
     if (draw) { int cx0, cy0, cx1, cy1; g_getclip(&cx0, &cy0, &cx1, &cy1); if (ytop >= cy1 || ytop + f->height * sy / 256 + 4 <= cy0) draw = 0; }
     while (*s) {
-        unsigned cp = next_cp(&s); int gi = find_g(f, cp); const u8 *blob = asset_blob_s9; const glyph *g;
+        unsigned cp = next_cp(&s);
+        if (!draw) { int a = i18n_adv16(f, cp); if (a) { pen += a * sx / 256; prev = -1; continue; } }
+        int gi = find_g(f, cp); const u8 *blob = asset_blob_s9; const glyph *g;
         if (gi >= 0) g = &f->g[gi];
         else { g = i18n_glyph(f, cp, &blob); if (!g) { gi = '?' - 32 < f->n ? '?' - 32 : 0; g = &f->g[gi]; blob = asset_blob_s9; } }   /* phase 4: Cyrillic / Greek from the language's pack */
         if (prev >= 0 && gi >= 0) pen += kern16(f, prev, gi) * sx / 256;
@@ -198,7 +208,8 @@ static int txt_fit(const font *f, int x, int base, const char *s, u32 c, int sx,
     char b[128]; s = tr(s); int w = txt_raw(f, 0, 0, s, 0, sx, sy, 0);
     if (w <= maxw) return txt_raw(f, x, base, s, c, sx, sy, 1);
     extern volatile u32 g_text_cut; g_text_cut++;
-    int k = 0; while (s[k] && k < 120) { b[k] = s[k]; k++; } while (k > 0 && ((u8)b[k] & 0xc0) == 0x80) k--;
+    int k = 0; while (s[k] && k < 120) { b[k] = s[k]; k++; }
+    if (s[k] && ((u8)s[k] & 0xc0) == 0x80) { while (k > 0 && ((u8)b[k - 1] & 0xc0) == 0x80) k--; if (k > 0) k--; }
     for (;;) { while (k > 0 && b[k - 1] == ' ') k--; b[k] = (char)0xe2; b[k + 1] = (char)0x80; b[k + 2] = (char)0xa6; b[k + 3] = 0;
         if (k == 0 || txt_raw(f, 0, 0, b, 0, sx, sy, 0) <= maxw) break; do k--; while (k > 0 && ((u8)b[k] & 0xc0) == 0x80); }
     return txt_raw(f, x, base, b, c, sx, sy, 1);
@@ -1014,7 +1025,19 @@ static int wrap_lines(const char *s, int maxw, int sx, const char **starts, int 
     int n = 0; const char *p = s;
     while (*p && n < maxl) {
         const char *line = p, *brk = 0; char t[160]; int k = 0;
-        while (*p && *p != '\n') { t[k] = *p; t[k + 1] = 0; if (*p == ' ') brk = p; if (k > 2 && txt_raw(&F_S9L, 0, 0, t, 0, sx, sx, 0) > maxw && brk) { p = brk; break; } k++; p++; if (k > 150) break; }
+        while (*p && *p != '\n') {
+            const char *q = p; unsigned cp = next_cp(&q); int cl = (int)(q - p);
+            if (k + cl > 154) break;
+            for (int j = 0; j < cl; j++) t[k + j] = p[j];
+            t[k + cl] = 0;
+            if (*p == ' ') brk = p;
+            if (k > 0 && txt_raw(&F_S9L, 0, 0, t, 0, sx, sx, 0) > maxw) {
+                if (brk && cp < 0x2e80) p = brk;
+                break;
+            }
+            k += cl; p = q;
+        }
+        if (p == line && *p && *p != '\n') { const char *q = p; next_cp(&q); p = q; }
         starts[n] = line; lens[n] = (int)(p - line); n++;
         if (*p == ' ' || *p == '\n') p++;
     }

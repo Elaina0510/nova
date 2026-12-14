@@ -387,7 +387,7 @@ static u32 osd_front(void)
     u32 f = (p_peek16(scr + 0xe) == 1 ? p_peek32(scr + 0x10) : p_peek32(scr + 0x14)) & ~0x10000000u;
     return (f == OSD0 || f == OSD1) ? f : 0;
 }
-static u32 band_hash[SCR_H / BAND_H + 1], hash_front; static int hash_valid;
+static u32 band_hash[SCR_H / BAND_H + 1], hash_front; static int hash_valid, cn_retry_pending;
 /* one menu frame, band by band (night 4). While NOVA owns the screen (disp_own) the swap funnel is frozen: the buffer F
  * on the scan-out is never a GPU target and never leaves the scan-out, so NOVA writes only F, only the bands that changed.
  * Without the display hooks (refused on this firmware) the old fallback: write both buffers every time. */
@@ -403,7 +403,6 @@ static void render(void)
     if (!dirty && menu_prewarm && menu_prewarm()) {                      /* warm Chinese string/glyph cache offscreen so front updates all at once */
         for (int y0 = 0; y0 < SCR_H; y0 += BAND_H) { g_band(band, y0, BAND_H); menu_draw(); }
     }
-    u32 dirty_mask = 0;
     for (int y0 = 0, i = 0; y0 < SCR_H; y0 += BAND_H, i++) {
         if (y0 + BAND_H <= dirty) { bands_kept++; continue; }            /* nothing there changed: keep the pixels, and band_hash[i] keeps describing them */
         t0 = sys_ticks();
@@ -414,20 +413,15 @@ static void render(void)
         if (front) { disp_alive(); if (disp_front() != front) { hash_valid = 0; return; } }   /* handed back meanwhile (dead-man / watchdog): stop writing at once */
         band_hash[i] = hs; sent++; t0 = sys_ticks();
         if (front) g_present((u32 *)front, 0, OSD_STRIDE, 0); else g_present((u32 *)OSD0, (u32 *)OSD1, OSD_STRIDE, 0);
-        tp += sys_ticks() - t0;
-        dirty_mask |= 1u << i;
-    }
-    if (dirty_mask) {
-        t0 = sys_ticks();
-        for (int y0 = 0, i = 0; y0 < SCR_H; y0 += BAND_H, i++) {
-            if (!(dirty_mask & (1u << i))) continue;
-            if (front) osd_flush(front, y0, BAND_H); else { osd_flush(OSD0, y0, BAND_H); osd_flush(OSD1, y0, BAND_H); }
-        }
-        tf = sys_ticks() - t0;
+        tp += sys_ticks() - t0; t0 = sys_ticks();
+        if (front) osd_flush(front, y0, BAND_H); else { osd_flush(OSD0, y0, BAND_H); osd_flush(OSD1, y0, BAND_H); }
+        tf += sys_ticks() - t0;
     }
     hash_front = front; hash_valid = front != 0;
     nova_diag.renders++; { u32 d = sys_ticks() - tr0; if (d > nova_diag.render_ms_max) nova_diag.render_ms_max = d; }
     S.frames++; S.t_draw = td; S.t_present = tp; S.t_flush = tf; S.bands_sent = sent; S.front = front; S.bands_kept = bands_kept;
+    extern int cn_take_io_miss(void) __attribute__((weak));
+    if (cn_take_io_miss && cn_take_io_miss()) cn_retry_pending = 1;
     extern void cn_frame_end(void) __attribute__((weak));
     if (cn_frame_end) cn_frame_end();
 }
@@ -589,6 +583,7 @@ static void nova_task(u32 exinf)
             static int first_done;
             if (!was_open) first_done = 0;
             if (disp_installed() && !disp_front() && disp_own()) { hash_valid = 0; dirty = 1; }   /* re-own (handed back by the dead-man / open refused) */
+            if (cn_retry_pending && nova_fs_ok()) { cn_retry_pending = 0; hash_valid = 0; dirty = 1; }   /* transient FS-gate glyph miss: heal once card is free */
             if (dirty || menu_animating() || now - last_draw >= 1000u) {
                 if (now - last_draw >= 1000u) hash_valid = 0;
                 { extern void step_max(int, u32); u32 tr = sys_ticks(); menu_tick(now); render(); step_max(0, tr); } last_draw = now; dirty = 0; S.last_draw_ms = sys_ticks() - now;
