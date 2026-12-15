@@ -182,6 +182,7 @@ volatile u32 nova_g9_step = G9G_STEP;
 extern volatile u32 grain_req;                  /* grain.c stubs: bit 0 = last request forced by NOVA, >> 1 = count */
 static u32 s_rows, s_W, s_H, s_src, s_mode, s_cls, s_started, s_tend, s_hold, s_seed, s_band;
 static int s_warmed;                            /* b41: the native handler has run at least once */
+#include "stillfx.inc"
 
 static u8 *cpu_ptr(u32 a)                      /* alias conversion of the server 0xf8624..0xf8650 */
 {
@@ -223,9 +224,10 @@ void g9g_stat_flush(void) { }
 
 int nova_g9_blend(u32 *rq)
 {
-    u32 cfg = nova_g9_cfg, w, h, st, hc, W, H, src, now, t0 = 0, seed;
-    const u32 *full;
-    int tid = 0, lvl = 0, ok = 0, g9 = 0, r;
+    u32 cfg = nova_g9_cfg, w = 0, h = 0, st = 0, hc, W = 0, H = 0, src = 0, now, t0 = 0, seed, y0 = 0;
+    const u32 *full = 0;
+    int tid = 0, lvl = 0, ok = 0, mode = 0, r;
+    int rough_base = (cfg & 4u) != 0, fx_on = (cfg & 0x0303f0u) != 0;
     u8 *A, *Ac, *D, *Dc;
     nova_g9_stats[0]++;
     if ((cfg & 0x80000000u) && rq[19] == 0) {                            /* decide FIRST: a band we are going to
@@ -233,7 +235,7 @@ int nova_g9_blend(u32 *rq)
                                                                           * native Rough pass (b40) */
         lvl = (int)(cfg & 3u);
         w = rq[1]; h = rq[2]; st = rq[10];
-        if (lvl < G9G_LOW || !w || !h || w > G9G_MAXW || st < w || (rq[0] != 0 && rq[0] != 1)) { nova_g9_stats[4]++; }
+        if ((lvl < G9G_LOW && !fx_on) || !w || !h || w > G9G_MAXW || st < w || (rq[0] != 0 && rq[0] != 1)) { nova_g9_stats[4]++; }
         else {
             full = rq - (0x13c / 4); W = full[1]; H = full[2]; src = full[5];
             if (W != w || H < h || H > 0x4000u) H = h;  /* not the layout we know: treat the band as its own shot */
@@ -245,35 +247,50 @@ int nova_g9_blend(u32 *rq)
                 s_started++;
                 if ((int)(n - s_started) > 0) s_hold = 1;                          /* more shots requested than started: burst */
                 if (!(q & 1u)) { s_mode = 0; nova_g9_stats[3]++; }                 /* native effect shot: leave it alone      */
-                else if (s_hold) { s_mode = 0; nova_g9_stats[2]++; }               /* burst / backlog: keep Rough             */
-                else s_mode = 1;
+                else if (rough_base) { s_mode = 2; }                               /* Rough grain + stillfx                   */
+                else if (lvl >= G9G_LOW && !s_hold) { s_mode = 1; }                /* Lumix grain (+ optional stillfx)        */
+                else if (fx_on) { s_mode = 3; }                                    /* stillfx only (or burst with stillfx)    */
+                else { s_mode = 0; nova_g9_stats[2]++; }                           /* burst / backlog: keep Rough             */
                 s_cls = W * H >= 12000000u ? 3 : W * H >= 6000000u ? 2 : 1;        /* GX80 L 16 MP / M 8 MP / S 4 MP */
                 s_seed = fmix(now ^ (n * 0x9e3779b9u) ^ 0x6a09e667u);
             }
+            y0 = s_rows;
             s_rows += h; if (s_rows >= H) s_rows = 0;
-            ok = 1; g9 = s_mode;
+            ok = 1; mode = (int)s_mode;
         }
     }
-    /* b40: the first band of a shot still goes through the native handler, so whatever it sets up (caches, pipeline
-     * state) happens once; every later band of the same shot is written by us from A to D/Dc anyway, so its Rough
-     * result would be thrown away. */
-    if (!g9 || !s_warmed) { r = FW_BLEND(rq); if (g9) s_warmed = 1; } else r = 0;   /* b41: only the very first
-                                                                          * band after power-on goes through the
-                                                                          * native handler; from then on its Rough
-                                                                          * result would be thrown away anyway */
-    if (g9) {
+    /* b40/b41: run native FW_BLEND when mode == 0 (passthrough), mode == 2 (Rough + stillfx), or first warm-up band */
+    if (!mode || mode == 2 || !s_warmed) { r = FW_BLEND(rq); if (mode) s_warmed = 1; } else r = 0;
+    if (mode) {
         A = cpu_ptr(rq[5]); Ac = cpu_ptr(rq[6]); D = cpu_ptr(rq[12]); Dc = cpu_ptr(rq[13]);
         hc = rq[0] == 0 ? h : (h + 1) >> 1;
         FW_GETTID(&tid);
         if (tid == 58) FW_CHGPRI(tid, 154);
-        seed = s_seed ^ (++s_band * 0x51ed270bu); nova_g9_stats[8] = seed;
-        g9g_band_step(A, D, w, h, st, lvl, (int)s_cls, seed, nova_g9_step);
-        { u32 ta = FW_TICKS(); s_tconv += ta - t0;
-          cpy(Dc, Ac, st * hc);
-          { u32 tb = FW_TICKS(); s_tcpy += tb - ta;                                              /* chroma = original (G9: luma only) */
-        FW_FLUSH(D, st * h); FW_FLUSH(Dc, st * hc);                        /* the next m2m job (DMA) reads D/Dc */
-        FW_FLUSH(A, st * h); FW_FLUSH(Ac, st * hc);
-          s_tflush += FW_TICKS() - tb; } }
+        if (mode == 1) {
+            seed = s_seed ^ (++s_band * 0x51ed270bu); nova_g9_stats[8] = seed;
+            g9g_band_step(A, D, w, h, st, lvl, (int)s_cls, seed, nova_g9_step);
+            u32 ta = FW_TICKS(); s_tconv += ta - t0;
+            cpy(Dc, Ac, st * hc);
+            s_tcpy += FW_TICKS() - ta;
+        } else if (mode == 3) {
+            u32 ta = FW_TICKS();
+            cpy(D, A, st * h);
+            cpy(Dc, Ac, st * hc);
+            s_tcpy += FW_TICKS() - ta;
+        }
+        if (fx_on) {
+            const u8 *fullY = A;
+            u32 full_st = st, full_H = h;
+            if (full && H > h && src >= 0x01000000u) {
+                u32 fst = full[3];
+                if (fst >= W && fst <= 0x4000u) { fullY = cpu_ptr(src); full_st = fst; full_H = H; }
+            }
+            stillfx_apply_band(fullY, full_st, full_H, src ? src : rq[5], D, Dc, W, H, w, h, st, rq[0], y0, cfg);
+        }
+        { u32 tb = FW_TICKS();
+          FW_FLUSH(D, st * h); FW_FLUSH(Dc, st * hc);                      /* the next m2m job (DMA) reads D/Dc */
+          if (mode != 2) { FW_FLUSH(A, st * h); FW_FLUSH(Ac, st * hc); }
+          s_tflush += FW_TICKS() - tb; }
         if (tid == 58) FW_CHGPRI(tid, 44);
         nova_g9_stats[1]++;
         s_tend = FW_TICKS(); nova_g9_stats[5] = s_tend - t0; nova_g9_stats[7] = s_cls | (u32)lvl << 8;
@@ -293,17 +310,22 @@ static void bl_enc(u32 from, u32 to, u8 *o)
 }
 static int is4(u32 a, const u8 *b) { return p_peek8(a) == b[0] && p_peek8(a + 1) == b[1] && p_peek8(a + 2) == b[2] && p_peek8(a + 3) == b[3]; }
 
-int g9g_hook_set(int level)
+int g9g_hook_cfg(u32 flags)
 {
     u8 b[4];
-    if (level <= G9G_OFF) { g9g_hook_off(); return 0; }
-    if (level > G9G_HIGH) level = G9G_HIGH;
+    if (!flags) { g9g_hook_off(); return 0; }
     if (!bl_ok(SITE, (u32)nova_g9_blend)) return -3;
     bl_enc(SITE, (u32)nova_g9_blend, b);
     if (!is4(SITE, ORIG) && !is4(SITE, b)) return -1;
-    nova_g9_cfg = 0x80000000u | (u32)level;     /* config first, then the hook */
+    nova_g9_cfg = 0x80000000u | (flags & 0x7fffffffu);     /* config first, then the hook */
     if (!is4(SITE, b)) p_code_patch(SITE, b, 4);
     return 0;
+}
+int g9g_hook_set(int level)
+{
+    if (level <= G9G_OFF) { g9g_hook_off(); return 0; }
+    if (level > G9G_HIGH) level = G9G_HIGH;
+    return g9g_hook_cfg((u32)level);
 }
 void g9g_hook_off(void)
 {

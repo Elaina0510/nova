@@ -78,6 +78,7 @@ static void user_looks_scan(void)
     }
 }
 int mixer_active(void) { const int *p = &cfg.cm_s0; for (int i = 0; i < 16; i++) if (p[i]) return 1; return 0; }
+int hsl_luma_active(void) { for (int i = 0; i < 8; i++) if (cm_l[i]) return 1; return 0; }
 int tone_active(void) { return cfg.t_contrast || cfg.t_shadows || cfg.t_highlights || cfg.t_black || cfg.t_white || cfg.t_mid; }
 /* output-referred grade in Q14 (16384 = white); every term keeps black and white anchored except the two level controls */
 static int tune(int y)
@@ -183,6 +184,7 @@ void feat_apply_look(void)
  * stock default (looks.c), off without a film. Code patches in the still path: installed only after the user loaded a
  * film or touched Grain in this session (never at start-up from NOVA.CFG), removed when the level becomes Off. */
 static int grain_session;
+int still_border, still_date, still_date_style, still_glow, still_glow_str = 1;
 static int look_pending;                                            /* b28 */
 void feat_look_defer(void) { look_pending = 1; }
 int feat_look_defer_pending(void) { return look_pending; }
@@ -194,15 +196,35 @@ int feat_grain_level(void)
 static void grain_apply(void)
 {
     int lv = feat_grain_level();
-    if (!grain_session && lv) return;
-    if (lv <= 0) { g9g_hook_off(); if (grain_state() & 0x100) grain_off(); return; }   /* G9G: Lumix hook out first */
+    int fx = (still_border > 0 && still_border <= 6) || (still_date > 0 && still_date <= 3) || (still_glow > 0 && still_glow <= 3);
+    if (!grain_session && lv && !fx) return;
+    if (!grain_session && !fx) lv = 0;
+    if (lv <= 0 && !fx) { g9g_hook_off(); if (grain_state() & 0x100) grain_off(); return; }
     int lumix = cfg.grain_type == 0;                                    /* G9G: Lumix grain rides on the forced Rough path */
-    int sz = GRAIN_SIZE_NATIVE;                                         /* slim: the "Grain size (test)" experiment is gone */
-    if (grain_set(lv, sz) < 0) { cfg.grain = 1; g9g_hook_off(); grain_off(); set_status("Grain: firmware bytes differ, left off"); return; }
-    if (!lumix) g9g_hook_off();                                         /* G9G */
-    else if (g9g_hook_set(lv) < 0) set_status("Lumix grain: firmware bytes differ, Rough grain used");   /* G9G */
+    int sz = GRAIN_SIZE_NATIVE;
+    int req_lv = lv > 0 ? lv : GRAIN_LOW;
+    if (grain_set(req_lv, sz) < 0) {
+        if (lv > 0) cfg.grain = 1;
+        still_border = 0; still_date = 0; still_glow = 0;
+        g9g_hook_off(); grain_off();
+        set_status("Grain / Still FX: firmware bytes differ, left off");
+        return;
+    }
+    if (lv > 0 && !lumix && !fx) {
+        g9g_hook_off();
+    } else {
+        u32 flags = 0;
+        if (lv > 0) flags |= lumix ? (u32)(lv & 3) : 4u;               /* bit0..1: Lumix level; bit2: Rough + stillfx */
+        if (fx) {
+            flags |= ((u32)(still_border & 0xf) << 4) | ((u32)(still_date & 3) << 8)
+                   | ((u32)(still_date_style & 3) << 10) | ((u32)(cfg.guides & 0xf) << 12)
+                   | ((u32)(still_glow & 3) << 16) | ((u32)(still_glow_str & 3) << 18);
+        }
+        if (g9g_hook_cfg(flags) < 0) set_status("Still hook: firmware bytes differ");
+    }
 }
 void feat_grain_changed(void) { grain_session = 1; grain_apply(); }
+void feat_stillfx_changed(void) { nova_rtc_ymd = p_rtc_ymd(); grain_apply(); }
 /* ---------- video ---------- */
 /* 29:59: the predicate 0xbe23e is `push {r4,lr}; bl 0xbe22e; ...`. The patch replaces the bl at 0xbe240 with
  * `movs r0,#0; pop {r4,pc}` — four bytes inside one cache line (0xbe23e itself straddles two lines, so the function
@@ -613,6 +635,7 @@ void feat_note(const char *m, u32 ms);
 typedef struct { u32 serial; u8 lut_on, lut_flags, tone_on, sat_on, texture, wb_on; int sat; short wb_r, wb_g, wb_b; u8 rec[42]; u16 packed[LUT3D_PACKED_U16] __attribute__((aligned(4))); } plan;   /* packed is copied with word loads: keep it 4-byte aligned */
 static plan plans[2]; static plan *volatile cur_plan; static int plan_idx; static u32 lut_serial = 0x4e560000u;
 int film_wb_on = 1, wb_shift_ab = 0, wb_shift_gm = 0;   /* per-film characteristic WB shift + manual A/B & G/M shift */
+int cm_l[8];                                             /* HSL luminance shift per band (-50..50, 9x9x9 3D LUT) */
 /* Per-film WB shift (ab: +amber/-blue, gm: +green/-magenta; 1 unit = +2% R/-2% B or +1% G/-1% R&B, pre-LUT linear WB).
  * Only stocks whose LUT is neutral-anchored or drifts cool on neutral whites get a shift; stocks whose LUT already
  * bakes a strong cast (Classic Neg, Vision3 250D/500T, Fuji 160C/400H/800Z, Redscale, X-Pro, Instant) stay (0,0). */
@@ -1043,6 +1066,7 @@ void feat_apply_engine(void)
     int want_tone = cfg.live && (have_look || tone_active()), want_sat = cfg.live && cfg.look_sat, want_tex = cfg.texture > 0 && cfg.texture <= 3;
     if (want_lut && !lut_load(cfg.lut - 1)) { want_lut = 0; cfg.lut = 0; set_status("Could not read that LUT (file missing or not a 3D .cube)"); }
     int want_film = lutfilm_active() && !lut_vbase();
+    int want_hsl_l = hsl_luma_active();
     int fab = 0, fgm = 0;
     if (film_wb_on && want_film && cfg.look <= n_looks) {
         film_wb_of(cfg.look, &fab, &fgm);
@@ -1052,9 +1076,9 @@ void feat_apply_engine(void)
     int ab = fab + wb_shift_ab; if (ab < -15) ab = -15; if (ab > 15) ab = 15;
     int gm = fgm + wb_shift_gm; if (gm < -15) gm = -15; if (gm > 15) gm = 15;
     int want_wb = (ab != 0 || gm != 0);
-    if (!want_lut && !want_film && !want_tone && !want_sat && !want_tex && !want_wb) { cur_plan = 0; return; }
+    if (!want_lut && !want_film && !want_hsl_l && !want_tone && !want_sat && !want_tex && !want_wb) { cur_plan = 0; return; }
     plan *p = &plans[plan_idx ^= 1];                                      /* the block the hook is not looking at */
-    p->lut_on = (u8)(want_lut || want_film); p->lut_flags = 7;      /* absolute output: with 0x05 the camera applies only the chroma part (hardware result) */ p->tone_on = (u8)want_tone; p->sat_on = (u8)want_sat;
+    p->lut_on = (u8)(want_lut || want_film || want_hsl_l); p->lut_flags = 7;      /* absolute output: with 0x05 the camera applies only the chroma part (hardware result) */ p->tone_on = (u8)want_tone; p->sat_on = (u8)want_sat;
     p->texture = (u8)(want_tex ? cfg.texture : 0);
     p->wb_on = (u8)want_wb; p->wb_r = (short)(100 + 2 * ab - gm); p->wb_g = (short)(100 + gm); p->wb_b = (short)(100 - 2 * ab - gm);
     p->sat = 100 + cfg.look_sat;
@@ -1062,8 +1086,17 @@ void feat_apply_engine(void)
     if (want_film) {                                                      /* film at its strength, then the user's camera-style LUT at its opacity on top */
         lut9_strength(film_tab, comp_tab, cfg.look_strength);
         if (want_lut) { lut_blend(lut_tab, lut_mix, ui_lut_strength, 0); lut9_compose(comp_tab, lut_mix, comp_tab); }
+        if (want_hsl_l) lut9_apply_hsl_luma(comp_tab, cm_l);
         lut3d_pack(p->packed, comp_tab); p->serial = ++lut_serial;
-    } else if (want_lut) { lut_blend(lut_tab, lut_mix, ui_lut_strength, lut_vbase()); lut3d_pack(p->packed, lut_mix); p->serial = ++lut_serial; }
+    } else if (want_lut) {
+        lut_blend(lut_tab, lut_mix, ui_lut_strength, lut_vbase());
+        if (want_hsl_l) lut9_apply_hsl_luma(lut_mix, cm_l);
+        lut3d_pack(p->packed, lut_mix); p->serial = ++lut_serial;
+    } else if (want_hsl_l) {
+        lut9_identity(lut_mix);
+        lut9_apply_hsl_luma(lut_mix, cm_l);
+        lut3d_pack(p->packed, lut_mix); p->serial = ++lut_serial;
+    }
     cur_plan = p;                                                         /* single-word publish */
     if (!p_ip_hook(1)) { cur_plan = 0; set_status("Image-engine hook site not as expected: live features off"); }
 }
@@ -1278,7 +1311,11 @@ void feat_screenshot(void)
 extern int og_uv; void og_uv_changed(void);
 /* settings that are not fields of cfg: {key, variable, min, max, default} */
 #define EXTRA_ITEMS(X) X(touch_ctl, menu_touch_on, 0, 1, 1) X(og_uv, og_uv, 0, 1, 0) X(webcam_hud, ucam_hud_on, 0, 1, 0) \
-    X(film_wb, film_wb_on, 0, 1, 1) X(wb_ab, wb_shift_ab, -12, 12, 0) X(wb_gm, wb_shift_gm, -12, 12, 0) X(live_nd, live_nd, 0, 5, 0) X(live_nd_auto, live_nd_auto, 0, 1, 0)
+    X(film_wb, film_wb_on, 0, 1, 1) X(wb_ab, wb_shift_ab, -12, 12, 0) X(wb_gm, wb_shift_gm, -12, 12, 0) X(live_nd, live_nd, 0, 5, 0) X(live_nd_auto, live_nd_auto, 0, 1, 0) \
+    X(cm_l0, cm_l[0], -50, 50, 0) X(cm_l1, cm_l[1], -50, 50, 0) X(cm_l2, cm_l[2], -50, 50, 0) X(cm_l3, cm_l[3], -50, 50, 0) \
+    X(cm_l4, cm_l[4], -50, 50, 0) X(cm_l5, cm_l[5], -50, 50, 0) X(cm_l6, cm_l[6], -50, 50, 0) X(cm_l7, cm_l[7], -50, 50, 0) \
+    X(still_border, still_border, 0, 6, 0) X(still_date, still_date, 0, 3, 0) X(still_date_style, still_date_style, 0, 2, 0) \
+    X(still_glow, still_glow, 0, 3, 0) X(still_glow_str, still_glow_str, 0, 2, 1)
 static config cfg_def;                                    /* the defaults, for out-of-range values */
 void feat_defaults(void)
 {
@@ -1488,6 +1525,7 @@ static char boot_note[80];
 const char *feat_boot_note(void) { return boot_note; }
 void feat_boot_apply(void)
 {
+    nova_rtc_ymd = p_rtc_ymd();
     feat_apply_look(); feat_apply_rec_limit();
     if (cfg.touch) p_touch_enable(1);
     if (cfg.cinelike) feat_apply_native();
@@ -1529,6 +1567,7 @@ void feat_tick(u32 now, int open)
     { static u32 key_t; if (nova_raw_keys()) key_t = now ? now : 1;      /* b24: card LUT tables built in the background */
       (void)key_t; if (!open) { u32 t0 = p_ticks(); cube_cache_step(); step_max(3, t0); } }   /* b26: never while a menu is open */
     { static u32 lt; if (nova_running() && now - lt >= 500) { lt = now; int l0 = i18n_lang(); i18n_tick(); if (i18n_lang() != l0) { extern void pages_lang_names(void); pages_lang_names(); } } }   /* phase 4: Auto follows the camera */
+    { static u32 rt; if (still_date && now - rt >= 1000) { rt = now; nova_rtc_ymd = p_rtc_ymd(); } }
     static u32 slow; if (now - slow >= 150) { slow = now; c24_poll();
         if (!c24_state_get() && cfg.c24 && cfg.c24 != 4) {             /* [video-fix] say why it was undone */
             int why = c24_reason_get(); cfg.c24 = 0;

@@ -70,7 +70,7 @@ typedef struct { const char *title, *sub; int icon, kind, tabs[3], ntabs; } sect
 static section sects[12]; static int nsects, looks_tab = -1;
 static const page *const *g_tabs; static int g_ntabs, g_open, compact;
 static int peek_active, peek_saved_look, peek_saved_lut;
-static int m_last_sel, m_last_sp = -1, m_last_n;
+static int m_last_sel, m_last_sp = -1, m_last_n, m_last_compact;
 typedef struct { int scr, sect; const page *pg; int sel, scroll; } frame;
 static frame stk[10]; static int sp;
 static u32 now, last_tick, opened_at, tr_t0; static int tr_on, m_prewarm;
@@ -173,9 +173,9 @@ static int list_tick(int dt)
 {
     int m = 0, held = tc.down && tc.mode == M_SCROLL;
     if (L.fling && !held) m |= fling_step(&L.scroll, &L.fling, &L.scroll_to, list_max_scroll(), dt);
-    else if (!held) m |= spring_step(&L.scroll, L.scroll_to << 16, dt, 380, 95);
-    m |= spring_step(&L.hl, L.y[L.sel] << 16, dt, 460, 88);
-    m |= spring_step(&L.hlh, L.h[L.sel] << 16, dt, 460, 88);
+    else if (!held) m |= spring_step(&L.scroll, L.scroll_to << 16, dt, 620, 100);
+    m |= spring_step(&L.hl, L.y[L.sel] << 16, dt, 720, 100);
+    m |= spring_step(&L.hlh, L.h[L.sel] << 16, dt, 720, 100);
     return m;
 }
 static int list_row_at(int y) { int sy = (L.scroll.x >> 16) + y - L.top; for (int i = 0; i < L.n; i++) if (sy >= L.y[i] && sy < L.y[i + 1]) return i; return -1; }
@@ -909,9 +909,9 @@ void menu_tick(u32 now_ms)
     if (toast_pending) { menu_toast(toast_pending, 1500); toast_pending = 0; }
     int s = stk[sp].scr;
     if (s == SC_HOME || s == SC_PAGE || s == SC_LUT) list_tick(dt);
-    if (s == SC_PAGE) for (int i = 0; i < nvr; i++) { const item *it = vr[i].it; int tg;
-        if (it->type == IT_TOGGLE) tg = it->val && *it->val ? Q16(1) : 0; else if (it->type == IT_INT && it->val && !is_wide_int(it)) tg = knob_of(it); else continue;
-        spring_step(&knob[i], tg, dt, 400, 75); }
+    if (s == SC_PAGE) for (int i = 0; i < nvr; i++) { const item *it = vr[i].it;
+        if (it->type == IT_TOGGLE) spring_step(&knob[i], it->val && *it->val ? Q16(1) : 0, dt, 520, 95);
+        else if (it->type == IT_INT && it->val && !is_wide_int(it)) { knob[i].x = knob_of(it); knob[i].v = 0; } }
     spring_step(&sheet, (picker || confirm || adj) ? Q16(1) : 0, dt, 300, 95);
     if (picker && pick_list) { if (sh_fling && !(tc.down && tc.mode == M_SHEET)) fling_step(&sh_scroll, &sh_fling, &sh_scroll_to, pick_list_max(), dt);
                                else if (!(tc.down && tc.mode == M_SHEET)) spring_step(&sh_scroll, sh_scroll_to << 16, dt, 300, 95); }
@@ -1021,9 +1021,13 @@ static void prow(int i, int y, int sel)
     else switch (it->type) {
     case IT_TOGGLE: ui_switch(rx, cy, knob[i].x >> 4); right = 76; break;
     case IT_INT: {
-        int w = value_pill(rx, cy, b, sel); right = w + 14;
-        if (!is_wide_int(it) && it->val) { int zero = it->min < 0 && it->max > 0 ? (-it->min << 12) / (it->max - it->min) : 0, st = it->step ? it->step : 1, ticks = (it->max - it->min) / st;
-            ui_slider(rx - w - 14 - 104, 104, cy, knob[i].x >> 4, zero, ticks <= 12 ? ticks : (zero ? 2 : 0), sel); right += 118; }
+        int w = value_pill(rx, cy, b, sel);
+        if (!is_wide_int(it) && it->val) {
+            int pw = w > 84 ? w : 84;
+            int zero = it->min < 0 && it->max > 0 ? (-it->min << 12) / (it->max - it->min) : 0, st = it->step ? it->step : 1, ticks = (it->max - it->min) / st;
+            ui_slider(rx - pw - 14 - 104, 104, cy, knob[i].x >> 4, zero, ticks <= 12 ? ticks : (zero ? 2 : 0), sel);
+            right = pw + 132;
+        } else right = w + 14;
         break; }
     case IT_CHOICE: {
         int w = g_textb_w(&F_MDB, b, 0); if (w > 200) w = 200;
@@ -1551,7 +1555,7 @@ static void edge_hint(void)                                   /* the left-edge b
 }
 void menu_draw(void)
 {
-    m_last_sel = L.sel; m_last_sp = sp; m_last_n = nvr;                   /* b31: what the last frame showed, for menu_dirty_top */
+    m_last_sel = L.sel; m_last_sp = sp; m_last_n = nvr; m_last_compact = compact;   /* b31: what the last frame showed, for menu_dirty_top */
     g_noclip();
     { int y0, y1; ui_hits_begin(g_rows(&y0, &y1) && y0 == 0); }               /* touch pass: the first band records the targets */
     if (!g_open && s9_is_open()) { s9_draw(); ui_toast_draw(now); return; }        /* S9: */
@@ -1582,7 +1586,7 @@ int menu_dirty_top(void)
     if (!g_open || compact || picker || confirm || adj || s9_is_open()) return 0;
     if (tr_on || iris_on() || ui_toast_active(now)) return 0;
     if (stk[sp].scr != SC_PAGE && stk[sp].scr != SC_LUT) return 0;
-    if (sp != m_last_sp || nvr != m_last_n) return 0;
+    if (sp != m_last_sp || nvr != m_last_n || compact != m_last_compact) return 0;
     if (!menu_animating()) return 0;
     return L.top;
 }

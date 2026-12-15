@@ -34,6 +34,8 @@ typedef struct {
     X(g9_cs_slot,1,10) X(g9_cs_cslots,0,1) X(g9_boot,0,1) X(g9_cs_auto,0,1)
 extern config cfg;
 extern int film_wb_on, wb_shift_ab, wb_shift_gm;   /* per-film characteristic WB shift + user A/B & G/M fine-tune */
+extern int cm_l[8];                                /* HSL luminance shift per band (-50..50, applied via 9x9x9 3D LUT) */
+extern int still_border, still_date, still_date_style, still_glow, still_glow_str;   /* stills JPEG border, date, glow */
 extern int live_nd, live_nd_auto;                  /* Live ND (Multi Exp.): 0 Off, 1..5 = ND4..ND64; auto shoot */
 void feat_apply_livend(void);
 void feat_init(void);
@@ -74,7 +76,7 @@ void feat_apply_engine(void);
 int  feat_film_is_lut(int lk); int feat_film_nvar(int lk); const char *feat_film_var_name(int lk, int var);
 int  feat_film_lut_index(int lk, int var); int feat_film_table(int lk, int var, u8 *dst); int feat_film_curve_y(const u8 *tab, int s, int x14);
 int  feat_hw_table(u8 *dst);
-int  feat_grain_level(void); void feat_grain_changed(void);
+int  feat_grain_level(void); void feat_grain_changed(void); void feat_stillfx_changed(void);
 void feat_apply_sscan(void); void feat_apply_ecm(void); int feat_sscan_text(char *b);
 void feat_webcam_toggle(void); const char *feat_webcam_text(void); int feat_webcam_running(void);                /* Live LUT, instant tone/saturation, WB shift: publishes a new plan for the push hook */
 #define MAXLUT 340
@@ -90,7 +92,7 @@ extern int n_user_looks;
 const look *look_get(int idx1);              /* 1-based: built-in library first, then looks read from the card */
 int  look_count(void);
 int  look_curve_y(int look, int x14);
-int  tone_active(void); int mixer_active(void);
+int  tone_active(void); int mixer_active(void); int hsl_luma_active(void);
 extern u32 nova_raw_keys(void);       /* output 0..16384 of the selected look for input 0..16384 (for the preview) */
 const char *feat_status(void);
 /* firmware facts (v1.2) */

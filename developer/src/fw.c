@@ -375,6 +375,13 @@ void p_state_text(int what, char *d)
     case 5: { st_rtc_t t; st_rtc_get(&t); char *p = d; int hh = ((u8 *)&t)[4], mm = ((u8 *)&t)[5]; (void)hh; (void)mm; *p = 0; break; }
     }
 }
+u32 p_rtc_ymd(void)
+{
+    st_rtc_t t; st_rtc_get(&t);
+    if (t.year >= 2000 && t.year <= 2099 && t.mon >= 1 && t.mon <= 12 && t.day >= 1 && t.day <= 31)
+        return (u32)t.year * 10000u + (u32)t.mon * 100u + (u32)t.day;
+    return 20261215u;
+}
 /* ---- screen ---- */
 static u32 band[SCR_W * BAND_H] __attribute__((aligned(64)));   /* 138 KiB: the menu's band buffer; lent to HUD sprites while the menu is closed (ovl.c) */
 u32 *nova_band(u32 *len) { *len = sizeof band; return band; }

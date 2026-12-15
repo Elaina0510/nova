@@ -119,21 +119,62 @@ static const page pg_tone = {"Tone tuner", IC_SHOW_CHART, it_tone, N(it_tone), c
 static const u32 BANDCOL[8] = { RGB(232,52,52), RGB(240,140,60), RGB(240,212,60), RGB(80,190,80), RGB(60,200,200), RGB(70,110,235), RGB(150,90,230), RGB(225,70,190) };
 static void mixer_panel(const page *p, int sel, int x, int y, int w, int h)
 {
-    (void)p; (void)h; const int *ms = &cfg.cm_s0, *mh = &cfg.cm_h0;
-    g_text(&F_BOLD, x + 16, y + 12, "Colour mixer", T.text);
-    for (int i = 0; i < 8; i++) { int yy = y + 46 + i * 26, bw = (w - 60) * (100 + ms[i]) / 200; if (bw < 2) bw = 2;
-        g_rrect(x + 16, yy + 3, 16, 16, 8, BANDCOL[i]); g_rrect(x + 42, yy + 7, w - 60, 8, 4, RGB(20,20,24)); g_rrect(x + 42, yy + 7, bw, 8, 4, (sel % 8) == i ? T.accent : BANDCOL[i]);
-        g_fill(x + 42 + (w - 60) / 2, yy + 4, 1, 14, T.dim);
-        if (mh[i]) { char b[8]; b[0] = 0; if (mh[i] > 0) s_cat(b, "+"); fmt_int(b + (mh[i] > 0), mh[i]); g_text_r(&F_SMALL, x + w - 6, yy - 1, b, T.dim); } }
-    g_text(&F_SMALL, x + 16, y + 262, "bar = saturation, number = hue", T.dim);
+    (void)h;
+    int mode = 1; /* 0 = Hue, 1 = Saturation, 2 = Luminance */
+    int hi_band = -1;
+    if (p && p->title) {
+        if (p->title[0] == 'H') { mode = 0; hi_band = sel; }
+        else if (p->title[0] == 'S') { mode = 1; hi_band = sel; }
+        else if (p->title[0] == 'L') { mode = 2; hi_band = sel; }
+        else if (sel >= 0 && sel <= 2) { mode = sel; }
+    }
+    const int *vals = mode == 0 ? &cfg.cm_h0 : mode == 1 ? &cfg.cm_s0 : cm_l;
+    int vmax = mode == 0 ? 24 : mode == 1 ? 100 : 50;
+    const char *ttl = mode == 0 ? "Hue per colour" : mode == 1 ? "Saturation per colour" : "Luminance per colour";
+    g_text(&F_BOLD, x + 16, y + 12, ttl, T.text);
+    int bx = x + 42, bar_w = w - 102; if (bar_w < 40) bar_w = 40;
+    int mid = bx + bar_w / 2;
+    for (int i = 0; i < 8; i++) {
+        int yy = y + 46 + i * 26, v = vals[i];
+        int bw = bar_w * (vmax + v) / (2 * vmax);
+        if (bw < 2) bw = 2; if (bw > bar_w) bw = bar_w;
+        g_rrect(x + 16, yy + 3, 16, 16, 8, BANDCOL[i]);
+        g_rrect(bx, yy + 7, bar_w, 8, 4, RGB(20,20,24));
+        g_rrect(bx, yy + 7, bw, 8, 4, hi_band == i ? T.accent : BANDCOL[i]);
+        g_fill(mid, yy + 4, 1, 14, T.dim);
+        if (v) {
+            char b[12], *q = b;
+            if (v > 0) *q++ = '+';
+            q += fmt_int(q, v);
+            if (mode != 0) *q++ = '%';
+            *q = 0;
+            g_text_r(&F_SMALL, x + w - 10, yy + 14, b, hi_band == i ? T.accent : T.text);
+        }
+    }
+    g_text(&F_SMALL, x + 16, y + 262, ttl, T.dim);
 }
 #define MIX(i, f, lbl, help) {lbl, IT_INT, FL_EXP, IC_PALETTE, &cfg.f, 0,0, -100,100,5,"%", look_changed, 0, help, 0}
 #define HUE(i, f, lbl) {lbl, IT_INT, FL_EXP, IC_TUNE, &cfg.f, 0,0, -24,24,1,0, look_changed, 0, "Rotates this colour band (units to be calibrated)", 0}
+#define LUM(i, lbl) {lbl, IT_INT, FL_EXP, IC_BRIGHTNESS_6, &cm_l[i], 0,0, -50,50,5,"%", luma_changed, 0, "Brightness of this colour band (via 3D LUT, live in photo & video)", 0}
 static void look_changed(const item *it);
+static void luma_changed(const item *it) { (void)it; feat_apply_engine(); }
+static void act_reset_hsl(const item *it)
+{
+    (void)it; int *ms = &cfg.cm_s0, *mh = &cfg.cm_h0;
+    for (int i = 0; i < 8; i++) { ms[i] = 0; mh[i] = 0; cm_l[i] = 0; }
+    feat_apply_look(); menu_toast(tr("HSL reset"), 1200);
+}
 static const item it_mixh[] = { HUE(0, cm_h0, "Reds"), HUE(1, cm_h1, "Oranges / skin"), HUE(2, cm_h2, "Yellows"), HUE(3, cm_h3, "Greens"), HUE(4, cm_h4, "Cyans"), HUE(5, cm_h5, "Blues"), HUE(6, cm_h6, "Violets"), HUE(7, cm_h7, "Magentas") };
 static const page pg_mixh = {"Hue per colour", IC_TUNE, it_mixh, N(it_mixh), mixer_panel};
-static const item it_mix[] = { MIX(0, cm_s0, "Reds", "Saturation of this colour band only"), MIX(1, cm_s1, "Oranges / skin", "Skin tones live here"), MIX(2, cm_s2, "Yellows", 0), MIX(3, cm_s3, "Greens", "Foliage"), MIX(4, cm_s4, "Cyans", 0), MIX(5, cm_s5, "Blues", "Skies"), MIX(6, cm_s6, "Violets", 0), MIX(7, cm_s7, "Magentas", 0),
- {"Hue per colour", IT_SUB, FL_EXP, IC_TUNE, 0, 0,0, 0,0,0,0, 0, &pg_mixh, "Shift each band towards its neighbours", 0} };
+static const item it_mixs[] = { MIX(0, cm_s0, "Reds", "Saturation of this colour band only"), MIX(1, cm_s1, "Oranges / skin", "Skin tones live here"), MIX(2, cm_s2, "Yellows", 0), MIX(3, cm_s3, "Greens", "Foliage"), MIX(4, cm_s4, "Cyans", 0), MIX(5, cm_s5, "Blues", "Skies"), MIX(6, cm_s6, "Violets", 0), MIX(7, cm_s7, "Magentas", 0) };
+static const page pg_mixs = {"Saturation per colour", IC_PALETTE, it_mixs, N(it_mixs), mixer_panel};
+static const item it_mixl[] = { LUM(0, "Reds"), LUM(1, "Oranges / skin"), LUM(2, "Yellows"), LUM(3, "Greens"), LUM(4, "Cyans"), LUM(5, "Blues"), LUM(6, "Violets"), LUM(7, "Magentas") };
+static const page pg_mixl = {"Luminance per colour", IC_BRIGHTNESS_6, it_mixl, N(it_mixl), mixer_panel};
+static const item it_mix[] = {
+ {"Hue per colour", IT_SUB, FL_EXP, IC_TUNE, 0, 0,0, 0,0,0,0, 0, &pg_mixh, "Shift each band towards its neighbours", 0},
+ {"Saturation per colour", IT_SUB, FL_EXP, IC_PALETTE, 0, 0,0, 0,0,0,0, 0, &pg_mixs, "Adjust saturation of each colour band", 0},
+ {"Luminance per colour", IT_SUB, FL_EXP, IC_BRIGHTNESS_6, 0, 0,0, 0,0,0,0, 0, &pg_mixl, "Brighten or darken each colour band (works in photo & video)", 0},
+ {"Reset HSL", IT_ACTION, 0, IC_RESTART_ALT, 0, 0,0, 0,0,0,0, act_reset_hsl, 0, "Zero all hue, saturation and luminance adjustments", 0} };
 static const page pg_mix = {"Colour mixer", IC_PALETTE, it_mix, N(it_mix), mixer_panel};
 static void native_changed(const item *it) { (void)it; feat_apply_native(); menu_toast(feat_status(), 2200); }
 static void engine_changed(const item *it) { (void)it; feat_apply_look(); }
@@ -146,6 +187,80 @@ static const char *inf_variant(const item *it)
     b[0] = 0; s_cat(b, cfg.film_var ? feat_film_var_name(cfg.look, cfg.film_var) : "Canonical"); return b;
 }
 static void grain_changed(const item *it) { (void)it; feat_grain_changed(); menu_toast(feat_status(), 1400); }
+static void stillfx_changed(const item *it) { (void)it; feat_stillfx_changed(); }
+static const char *const BORDERS[] = {"Off", "White frame", "Black frame", "2.39:1 Cine", "XPan 65:24", "35mm Film", "Follow guide"};
+static const char *const DATES[] = {"Off", "'YY MM DD", "YYYY.MM.DD", "MM DD 'YY"};
+static const char *const DSTYLES[] = {"Amber glow", "Warm white", "Red glow"};
+static const char *const GLOWS[] = {"Off", "Black Mist", "Halation", "Mist + Halation"};
+static const char *const GLOWSTR[] = {"Low", "Standard", "High"};
+static const char *inf_stillfx(const item *it)
+{
+    (void)it;
+    int n = (still_border != 0) + (still_date != 0) + (still_glow != 0);
+    if (n >= 2) return tr("Still FX active");
+    if (still_border) return tr(BORDERS[still_border]);
+    if (still_date) return tr(DATES[still_date]);
+    if (still_glow) return tr(GLOWS[still_glow]);
+    return tr("Off");
+}
+static const item it_stillfx[] = {
+ {"Film border", IT_CHOICE, FL_NEW, IC_CROP_FREE, &still_border, BORDERS, N(BORDERS), 0,0,0,0, stillfx_changed, 0, "Add a frame, cinema matte or 35mm sprocket border to JPEG stills (RAW untouched)", 0},
+ {"Date stamp", IT_CHOICE, FL_NEW, IC_TIMER, &still_date, DATES, N(DATES), 0,0,0,0, stillfx_changed, 0, "Imprint camera RTC date onto JPEG stills (RAW untouched), auto-avoids borders", 0},
+ {"Stamp style", IT_CHOICE, FL_NEW, IC_WB_SUNNY, &still_date_style, DSTYLES, N(DSTYLES), 0,0,0,0, stillfx_changed, 0, "Quartz LED date colour and optical glow style", 0},
+ {"Halation / Bloom", IT_CHOICE, FL_NEW, IC_BRIGHTNESS_6, &still_glow, GLOWS, N(GLOWS), 0,0,0,0, stillfx_changed, 0, "Optical highlight bloom (Black Mist) or red film halation on JPEG stills (RAW untouched)", 0},
+ {"Glow strength", IT_CHOICE, FL_NEW, IC_TUNE, &still_glow_str, GLOWSTR, N(GLOWSTR), 0,0,0,0, stillfx_changed, 0, "Strength of the bloom / halation glow effect", 0},
+};
+static void stillfx_panel(const page *p, int sel, int x, int y, int w, int h)
+{
+    (void)p; (void)sel; (void)h;
+    g_text(&F_BOLD, x + 16, y + 12, "Still post-process", T.text);
+    int fw = w - 32, fh = fw * 3 / 4;
+    if (fh > 152) { fh = 152; fw = fh * 4 / 3; }
+    int fx = x + (w - fw) / 2, fy = y + 48;
+    /* Simulated photo scene (dark night sky + horizon + bright lamp) */
+    g_rrect(fx, fy, fw, fh, 6, RGB(28, 34, 46));
+    g_fill(fx + 2, fy + fh * 62 / 100, fw - 4, fh - fh * 62 / 100 - 2, RGB(20, 22, 26));
+    /* Glow preview around simulated light source */
+    int lx = fx + fw * 32 / 100, ly = fy + fh * 38 / 100;
+    if (still_glow) {
+        int r = 10 + still_glow_str * 5;
+        u32 gc = still_glow == 1 ? RGB(170, 175, 185) : still_glow == 2 ? RGB(215, 72, 48) : RGB(225, 128, 86);
+        g_rrect(lx - r, ly - r, r * 2, r * 2, r, gc);
+    }
+    g_rrect(lx - 4, ly - 4, 8, 8, 4, RGB(255, 252, 240));
+    /* Border preview */
+    int in_r = 0, in_b = 0;
+    if (still_border == 1 || still_border == 2) {
+        int bw = 8; u32 bc = still_border == 1 ? RGB(244, 244, 244) : RGB(10, 10, 12);
+        g_fill(fx, fy, fw, bw, bc); g_fill(fx, fy + fh - bw, fw, bw, bc);
+        g_fill(fx, fy, bw, fh, bc); g_fill(fx + fw - bw, fy, bw, fh, bc);
+        in_r = bw; in_b = bw;
+    } else if (still_border == 3 || still_border == 4 || still_border == 6) {
+        int bar = still_border == 4 ? (fh * 26 / 100) : (fh * 20 / 100);
+        g_fill(fx, fy, fw, bar, RGB(8, 8, 10)); g_fill(fx, fy + fh - bar, fw, bar, RGB(8, 8, 10));
+        in_b = bar;
+    } else if (still_border == 5) {
+        int bh = fh * 13 / 100; if (bh < 12) bh = 12;
+        g_fill(fx, fy, fw, bh, RGB(14, 14, 16)); g_fill(fx, fy + fh - bh, fw, bh, RGB(14, 14, 16));
+        for (int i = 0; i < 8; i++) {
+            int sx = fx + 6 + i * (fw - 12) / 8;
+            g_rrect(sx, fy + 3, 10, bh - 6, 2, RGB(236, 236, 236));
+            g_rrect(sx, fy + fh - bh + 3, 10, bh - 6, 2, RGB(236, 236, 236));
+        }
+        in_b = bh;
+    }
+    /* Quartz date preview */
+    if (still_date) {
+        u32 dc = still_date_style == 0 ? RGB(255, 148, 48) : still_date_style == 1 ? RGB(248, 244, 232) : RGB(242, 68, 52);
+        const char *ds = still_date == 1 ? "'26 12 15" : still_date == 2 ? "2026.12.15" : "12 15 '26";
+        g_text_r(&F_SMALL, fx + fw - in_r - 6, fy + fh - in_b - 6, ds, dc);
+    }
+    int ty = fy + fh + 24;
+    g_text(&F_SMALL, x + 16, ty, still_border ? BORDERS[still_border] : "Off", still_border ? T.text : T.dim);
+    g_text(&F_SMALL, x + 16, ty + 22, still_date ? DATES[still_date] : "Off", still_date ? T.text : T.dim);
+    g_text(&F_SMALL, x + 16, ty + 44, still_glow ? GLOWS[still_glow] : "Off", still_glow ? T.accent : T.dim);
+}
+static const page pg_stillfx = {"Still post-process", IC_CROP_FREE, it_stillfx, N(it_stillfx), stillfx_panel, "JPEG photos only (RAW untouched)"};
 static const char *const GRAINS[] = {"Film default", "Off", "Low", "Standard", "High"};
 static const char *const GTYPE[] = {"Lumix", "Rough"};      /* G9G */
 static const char *const TEXT4[] = {"Off", "Low", "Standard", "High"};
@@ -162,8 +277,9 @@ static const item it_looks[] = {
  {"WB warmth", IT_INT, 0, IC_THERMOSTAT, &wb_shift_ab, 0,0, -12,12,1,0, engine_changed, 0, "Amber (+) or blue (-) white balance shift before the film LUT. Peek (DISP.) to tune live", 0},
  {"WB tint", IT_INT, 0, IC_TUNE, &wb_shift_gm, 0,0, -12,12,1,0, engine_changed, 0, "Green (+) or magenta (-) white balance shift before the film LUT", 0},
  {"Tone tuner", IT_SUB, FL_NEW, IC_SHOW_CHART, 0, 0,0, 0,0,0,0, 0, &pg_tone, "Contrast, shadows, highlights and levels on any style", 0},
- {"Colour mixer", IT_SUB, FL_NEW, IC_PALETTE, 0, 0,0, 0,0,0,0, 0, &pg_mix, "Saturation and hue for eight colour bands", 0},
+ {"Colour mixer", IT_SUB, FL_NEW, IC_PALETTE, 0, 0,0, 0,0,0,0, 0, &pg_mix, "Hue, saturation and luminance for eight colour bands", 0},
  {"Grain and texture", IT_HEADER, 0, -1, 0,0,0,0,0,0,0,0,0,0,0},
+ {"Still post-process", IT_SUB, FL_NEW, IC_CROP_FREE, 0, 0,0, 0,0,0,0, 0, &pg_stillfx, "Borders, quartz date stamp and bloom / halation on JPEG photos", inf_stillfx},
  {"Grain (photos)", IT_CHOICE, FL_EXP, IC_TEXTURE, &cfg.grain, GRAINS, N(GRAINS), 0,0,0,0, grain_changed, 0, "JPEG photos only (RAW untouched), through the camera's Rough Monochrome grain stage; type Lumix replaces its output by NOVA's Lumix grain. Try single shots first: long bursts may drop it; Exif may say Rough Monochrome", 0},
  {"Grain type", IT_CHOICE, FL_EXP, IC_TEXTURE, &cfg.grain_type, GTYPE, N(GTYPE), 0,0,0,0, grain_changed, 0, "Lumix: Panasonic's Grain Effect computed by NOVA (fine, mid-tone grain, luma only), adds ~0.7-1.1 s per JPEG (estimate). Bursts and shots under 1.5 s apart get Rough instead. Not yet tried on the camera", 0},   /* G9G */
  {"Texture (video / live)", IT_CHOICE, FL_EXP, IC_SCIENCE, &cfg.texture, TEXT4, N(TEXT4), 0,0,0,0, engine_changed, 0, "Not film grain: less noise reduction, more detail, so the sensor's own noise shows (stronger at high ISO). Subtle on the LCD: judge it on the file", 0},
@@ -199,7 +315,7 @@ static const char *const GUIDES[] = {"Off", "2.39:1", "2:1", "1.85:1", "16:9", "
 static const char *const DIM[] = {"Off", "20%", "40%", "60%", "80%", "Black"};
 static const char *const SAFE[] = {"Off", "90% (action)", "80% (title)"};
 static const item it_over[] = {
- {"Frame guide", IT_CHOICE, FL_NEW, IC_CROP_FREE, &cfg.guides, GUIDES, N(GUIDES), 0,0,0,0, 0, 0, "Cinema and social-format frame lines over live view", 0},
+ {"Frame guide", IT_CHOICE, FL_NEW, IC_CROP_FREE, &cfg.guides, GUIDES, N(GUIDES), 0,0,0,0, stillfx_changed, 0, "Cinema and social-format frame lines over live view", 0},
  {"Outside the frame", IT_CHOICE, FL_NEW, IC_VIGNETTE, &cfg.guide_dim, DIM, N(DIM), 0,0,0,0, 0, 0, "Darkens the area the frame guide crops away. Tiles that would cover camera info leave a gap there", 0},
  {"Safe area", IT_CHOICE, FL_NEW, IC_CROP_FREE, &cfg.safe, SAFE, N(SAFE), 0,0,0,0, 0, 0, "Broadcast safe-area frame inside the picture (thirds and centre mark: use the camera's Guide Line / Center Marker)", 0},
 };

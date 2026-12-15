@@ -34,10 +34,12 @@ void g9g_gauss_table(int sigma, u8 *t1024);
 #ifndef G9G_HOST
 /* hook management (NOVA task only, never during a capture) */
 int  g9g_hook_set(int level);                        /* 0 ok; <0 = bytes at 0xe3b52 not as expected (nothing changed) */
+int  g9g_hook_cfg(u32 flags);                        /* extended hook config: grain level + stillfx border/date flags */
 void g9g_hook_off(void);                             /* exact restore of 0xe3b52 */
 int  g9g_hook_on(void);
 int  nova_g9_blend(u32 *rq);
-extern volatile u32 nova_g9_cfg;                     /* 0 off, 0x80000000 | level */
+extern volatile u32 nova_g9_cfg;                     /* 0 off, 0x80000000 | level | stillfx flags */
+extern volatile u32 nova_rtc_ymd;                    /* YYYYMMDD updated by NOVA task */
 extern volatile u32 nova_g9_step;
 void g9g_stat_flush(void);                 /* b42: write a:\\G9STAT.BIN from the idle loop (needs a G9STAT marker) */                    /* grain resolution step: 1 native, 2 half, 4 quarter */
 /* [0] calls [1] bands with G9 grain [2] shots skipped: burst/backlog [3] skipped: native effect (not forced)
