@@ -23,9 +23,10 @@ typedef signed char s8;
 volatile u32 nova_rtc_ymd = 20261215u;   /* updated every ~1 s by NOVA task (feat_tick) */
 
 #define SFX_MAXGW  300u                  /* G9G_MAXW (4800) / 16 (or <=2400 / 8) */
-#define SFX_CH     6u                    /* chunk height in grid cells (5 active + 1 overlap for bilerp) */
-#define SFX_WARM   18                    /* vertical IIR warm-up cells (~288 px on 16MP -> seamless bands) */
-#define SFX_SCRATCH_BYTES (3u * SFX_CH * SFX_MAXGW + 5u * SFX_MAXGW * 2u + 3u * SFX_MAXGW)
+#define SFX_CH_H   9u                    /* Halation: 2 planes x 9 rows x 300 = 5,400 B (8 active + 1 overlap) */
+#define SFX_CH_M   18u                   /* Black Mist: 1 scalar plane x 18 rows x 300 = 5,400 B (17 active + 1 overlap) */
+#define SFX_WARM   14                    /* vertical IIR warm-up cells (~224 px on 16MP -> seamless bands) */
+#define SFX_SCRATCH_BYTES (2u * SFX_CH_H * SFX_MAXGW + 5u * SFX_MAXGW * 2u + 3u * SFX_MAXGW)
 _Static_assert(sizeof(g_ring) >= SFX_SCRATCH_BYTES, "g_ring too small for dual-scale optical glow");
 
 static inline u8 clamp_u8(int v)
@@ -92,7 +93,8 @@ static inline void sfx_sample_c(const sfx_gctx *c, u32 sx, u32 sy, int *cb, int 
 
 /* Extract 1 grid row of highlight energy:
  * ch_mode 0/1/2 = Black Pro-Mist RGB (max(R,G,B) soft-knee, hue-preserving)
- * ch_mode 3     = Film Halation excitation (0.65*R + 0.35*Y, red-emulsion weighted) */
+ * ch_mode 3     = Film Halation excitation (0.65*R + 0.35*Y, red-emulsion weighted)
+ * ch_mode 4     = Unified scalar Black Pro-Mist highlight energy */
 static __attribute__((noinline)) void sfx_extract_row(const sfx_gctx *c, int gy, int ch_mode, u8 *dst)
 {
     if (gy < 0) gy = 0;
@@ -116,7 +118,15 @@ static __attribute__((noinline)) void sfx_extract_row(const sfx_gctx *c, int gy,
                 sfx_sample_c(c, sxs[ix], sys[iy], &cb, &cr);
                 sfx_yuv_to_rgb(y, cb, cr, &r, &g, &b);
                 int e = 0;
-                if (ch_mode < 3) {
+                if (ch_mode == 4) {
+                    int peak = r > g ? r : g;
+                    if (b > peak) peak = b;
+                    if (peak > 180) {
+                        int d = peak - 180;
+                        e = (d * d * 48) >> 10;
+                        if (e > 255) e = 255;
+                    }
+                } else if (ch_mode < 3) {
                     int peak = r > g ? r : g;
                     if (b > peak) peak = b;
                     if (peak > 184) {
@@ -159,7 +169,7 @@ static void sfx_iir_h(const u8 *src, u8 *dst, u16 *fwd, u32 gw, int alpha_q8)
 }
 
 /* Compute dual-scale symmetric 2D exponential IIR for chunk [gy0 .. gy0 + ch - 1].
- * If out_hi == 0: combines (w_in * tight + w_out * wide) >> 8 into out_lo (used for Mist R/G/B).
+ * If out_hi == 0: combines (w_in * tight + w_out * wide) >> 8 into out_lo (used for Mist).
  * If out_hi != 0: writes tight scale to out_lo and wide scale to out_hi (used for Halation). */
 static __attribute__((noinline)) void sfx_iir_chunk(const sfx_gctx *c, int gy0, int ch, int ch_mode,
                                                     int a_in, int a_out, int w_in, int w_out,
@@ -175,7 +185,7 @@ static __attribute__((noinline)) void sfx_iir_chunk(const sfx_gctx *c, int gy0, 
     for (int gy = y_start; gy < gy0 + ch; gy++) {
         sfx_extract_row(c, gy, ch_mode, c->h_raw);
         sfx_iir_h(c->h_raw, c->h_in, c->h_fwd, gw, a_in);
-        sfx_iir_h(c->h_raw, c->h_out, c->h_fwd, gw, a_out); sfx_iir_h(c->h_out, c->h_out, c->h_fwd, gw, a_out);
+        sfx_iir_h(c->h_raw, c->h_out, c->h_fwd, gw, a_out);
         if (gy == y_start) {
             for (u32 x = 0; x < gw; x++) {
                 c->v_fwd_in[x]  = (u16)((u32)c->h_in[x] << 8);
@@ -215,7 +225,7 @@ static __attribute__((noinline)) void sfx_iir_chunk(const sfx_gctx *c, int gy0, 
     for (int gy = y_end; gy >= gy0; gy--) {
         sfx_extract_row(c, gy, ch_mode, c->h_raw);
         sfx_iir_h(c->h_raw, c->h_in, c->h_fwd, gw, a_in);
-        sfx_iir_h(c->h_raw, c->h_out, c->h_fwd, gw, a_out); sfx_iir_h(c->h_out, c->h_out, c->h_fwd, gw, a_out);
+        sfx_iir_h(c->h_raw, c->h_out, c->h_fwd, gw, a_out);
         if (gy == y_end) {
             for (u32 x = 0; x < gw; x++) {
                 c->v_bwd_in[x]  = (u16)((u32)c->h_in[x] << 8);
@@ -307,12 +317,11 @@ static __attribute__((noinline)) void sfx_glow_stream(const u8 *srcY, const u8 *
     c.srcGh  = (srcH + cell - 1u) >> csh;
     if (c.srcGh < 1u) c.srcGh = 1u;
 
-    /* Partition g_ring (9,616 B) cleanly with 2-byte alignment for u16 scratch */
+    /* Partition g_ring (9,616 B) cleanly with 2-byte alignment for u16 scratch (5,400 B plane area) */
     u8 *base = &g_ring[0][0];
-    u8 *p0 = base;                                   /* 1,800 B */
-    u8 *p1 = p0 + SFX_CH * SFX_MAXGW;                /* 1,800 B */
-    u8 *p2 = p1 + SFX_CH * SFX_MAXGW;                /* 1,800 B */
-    u16 *u16p = (u16 *)(p2 + SFX_CH * SFX_MAXGW);    /* aligned (5400 % 8 == 0) */
+    u8 *p0 = base;                                   /* Halation tight: 2,700 B | Mist single: 5,400 B */
+    u8 *p1 = p0 + SFX_CH_H * SFX_MAXGW;              /* Halation wide:  2,700 B */
+    u16 *u16p = (u16 *)(base + 5400u);               /* aligned (5400 % 8 == 0) */
     c.v_fwd_in  = u16p;                              /*   600 B */
     c.v_fwd_out = u16p + SFX_MAXGW;                  /*   600 B */
     c.v_bwd_in  = u16p + SFX_MAXGW * 2u;             /*   600 B */
@@ -328,7 +337,7 @@ static __attribute__((noinline)) void sfx_glow_stream(const u8 *srcY, const u8 *
     u32 hc = c.bandHc;
 
     /* Pass 0 = CineStill Halation (runs first so bg_gate sees true dark background before Mist);
-     * Pass 1 = Black Pro-Mist (wraps softly over highlights & halation) */
+     * Pass 1 = Black Pro-Mist (single unified scalar pass -> ~4-5x faster than 3 RGB passes!) */
     for (int pass = 0; pass < 2; pass++) {
         if (pass == 0 && gmode != 2u && gmode != 3u) continue;
         if (pass == 1 && gmode != 1u && gmode != 3u) continue;
@@ -338,26 +347,24 @@ static __attribute__((noinline)) void sfx_glow_stream(const u8 *srcY, const u8 *
         int khr_in = gmode == 3u ? KHB_RIN[si] : KHR_IN[si];
         int khg_in = gmode == 3u ? KHB_GIN[si] : KHG_IN[si];
         int khr_ot = gmode == 3u ? KHB_ROT[si] : KHR_OUT[si];
+        u32 cur_ch = pass == 1 ? SFX_CH_M : SFX_CH_H;
 
         int chunk_gy = -9999;
         for (u32 ly = 0; ly < h; ly += 2u) {
             u32 gy = refY0 + ly;
             int oy = (int)(gy >> csh);
-            if (oy < chunk_gy || oy >= chunk_gy + (int)(SFX_CH - 1u)) {
+            if (oy < chunk_gy || oy >= chunk_gy + (int)(cur_ch - 1u)) {
                 chunk_gy = oy;
                 if (pass == 1) {
-                    sfx_iir_chunk(&c, chunk_gy, (int)SFX_CH, 0, AM_IN[si], AM_OUT[si], km_in, km_out, p0, 0);
-                    sfx_iir_chunk(&c, chunk_gy, (int)SFX_CH, 1, AM_IN[si], AM_OUT[si], km_in, km_out, p1, 0);
-                    sfx_iir_chunk(&c, chunk_gy, (int)SFX_CH, 2, AM_IN[si], AM_OUT[si], km_in, km_out, p2, 0);
+                    sfx_iir_chunk(&c, chunk_gy, (int)cur_ch, 4, AM_IN[si], AM_OUT[si], km_in, km_out, p0, 0);
                 } else {
-                    sfx_iir_chunk(&c, chunk_gy, (int)SFX_CH, 3, AH_IN[si], AH_OUT[si], 0, 0, p0, p1);
+                    sfx_iir_chunk(&c, chunk_gy, (int)cur_ch, 3, AH_IN[si], AH_OUT[si], 0, 0, p0, p1);
                 }
             }
             u32 ry0 = (u32)(oy - chunk_gy);
-            u32 ry1 = ry0 + 1u < SFX_CH ? ry0 + 1u : SFX_CH - 1u;
+            u32 ry1 = ry0 + 1u < cur_ch ? ry0 + 1u : cur_ch - 1u;
             const u8 *r0a = p0 + ry0 * SFX_MAXGW, *r0b = p0 + ry1 * SFX_MAXGW;
             const u8 *r1a = p1 + ry0 * SFX_MAXGW, *r1b = p1 + ry1 * SFX_MAXGW;
-            const u8 *r2a = p2 + ry0 * SFX_MAXGW, *r2b = p2 + ry1 * SFX_MAXGW;
 
             u32 fy = (gy & cmask) << fshift;
             u32 ify = 256u - fy;
@@ -369,9 +376,8 @@ static __attribute__((noinline)) void sfx_glow_stream(const u8 *srcY, const u8 *
 
             for (u32 gx = 0; gx < gw; gx++) {
                 u32 gx1 = gx + 1u < gw ? gx + 1u : gw - 1u;
-                u32 any = r0a[gx] | r0a[gx1] | r0b[gx] | r0b[gx1]
-                        | r1a[gx] | r1a[gx1] | r1b[gx] | r1b[gx1];
-                if (pass == 1) any |= r2a[gx] | r2a[gx1] | r2b[gx] | r2b[gx1];
+                u32 any = r0a[gx] | r0a[gx1] | r0b[gx] | r0b[gx1];
+                if (pass == 0) any |= r1a[gx] | r1a[gx1] | r1b[gx] | r1b[gx1];
                 if (any < 2u) continue;
 
                 u32 x0 = gx << csh;
@@ -382,9 +388,8 @@ static __attribute__((noinline)) void sfx_glow_stream(const u8 *srcY, const u8 *
                     u32 ifx = 256u - fx;
 
                     int a0 = sfx_bilerp(r0a, r0b, gx, gx1, fx, ifx, fy, ify);
-                    int a1 = sfx_bilerp(r1a, r1b, gx, gx1, fx, ifx, fy, ify);
-                    int a2 = (pass == 1) ? sfx_bilerp(r2a, r2b, gx, gx1, fx, ifx, fy, ify) : 0;
-                    if ((a0 | a1 | a2) < 2) continue;
+                    int a1 = (pass == 0) ? sfx_bilerp(r1a, r1b, gx, gx1, fx, ifx, fy, ify) : 0;
+                    if ((a0 | a1) < 2) continue;
 
                     int cb0 = crow0 ? (s8)crow0[x] : 0;
                     int cr0 = crow0 ? (s8)crow0[x + 1u] : 0;
@@ -392,11 +397,12 @@ static __attribute__((noinline)) void sfx_glow_stream(const u8 *srcY, const u8 *
                     int cr1 = crow1 ? (s8)crow1[x + 1u] : cr0;
 
                     if (pass == 1) {
-                        /* Black Pro-Mist: RGB Screen blend with deep-black protection */
+                        /* Black Pro-Mist: warm-neutral optical Screen blend with deep-black protection */
                         int v0 = yrow0[x], v1 = yrow0[x + 1u];
                         int ya = (v0 + v1) >> 1;
                         int blk = ya < 24 ? (192 + ((ya * 171) >> 6)) : 256;
-                        int mr = (a0 * blk) >> 8, mg = (a1 * blk) >> 8, mb = (a2 * blk) >> 8;
+                        int m = (a0 * blk) >> 8;
+                        int mr = m, mg = (m * 246) >> 8, mb = (m * 232) >> 8;
                         int r, g, b;
                         u8 ny, ncb, ncr, ncb_b, ncr_b;
                         sfx_yuv_to_rgb(v0, cb0, cr0, &r, &g, &b);
