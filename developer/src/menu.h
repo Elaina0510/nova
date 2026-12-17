@@ -37,3 +37,5 @@ int menu_test_screen(void); int menu_test_sel(void); int menu_test_select(const 
 /* S9: added for the S9-style menu (s9menu.c) */
 const page *const *menu_pages(int *n);                   /* the pages.c tabs given to menu_init */
 void menu_delegate(int what, const page *pg, void (*ret)(int closed));   /* open a NOVA screen for the S9 menu: 0 film shelf, 1 Real Time LUT, 2 page pg; ret(0) on back, ret(1) when closed */
+int pages_is_hsl(const page *p);                         /* 0 = Hue, 1 = Sat, 2 = Lum, -1 = not an HSL subpage */
+const page *pages_hsl_page(int mode);                    /* 0..2 -> pg_mixh / pg_mixs / pg_mixl */

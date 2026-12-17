@@ -87,7 +87,7 @@ static item hdr_items[4];
 /* LUT browser rows */
 enum { LR_OFF, LR_STRENGTH, LR_MODE, LR_HEADER, LR_LUT, LR_BASE, LR_CAT, LR_CATSET };
 static unsigned char lr_kind[MAXR]; static short lr_val[MAXR]; static int nlr; static const item *lut_mode_item;
-static int lut_level, lut_cat;                  /* Live LUT: 0 = category page, 1 = a category's LUT list, 2 = settings */
+static int lut_level, lut_cat, lut_set_from;      /* Live LUT: 0 = category page, 1 = a category's LUT list, 2 = settings */
 /* shelf */
 static int sh_list[160], sh_n, sh_group, sh_target, sh_group_at[SH_COUNT], sh_nudge, sh_loading; static u32 sh_load_t0;
 static const int shelf_order[SH_COUNT] = { SH_FAVOR, SH_RECENT, SH_COLOUR, SH_SLIDE, SH_BW, SH_CINE, SH_LUMIX, SH_CREATIVE, SH_CARD };   /* tab / cycle order: Favourites first */
@@ -190,11 +190,12 @@ void menu_init(const page *const *tabs, int n)
 {
     g_tabs = tabs; g_ntabs = n; nsects = 0; can_init(); ui_init();
     looks_tab = tab_of("look");
-    int used[16], tv = tab_of("video"), te = tab_of("expo"), tf = tab_of("focus"), to = tab_of("overlay"), ti = tab_of("interface"), tt = tab_of("tool"), ta = tab_of("about");
+    int used[16], tp = tab_of("colour & fx"), tv = tab_of("video"), te = tab_of("expo"), tf = tab_of("focus"), to = tab_of("overlay"), ti = tab_of("interface"), tt = tab_of("tool"), ta = tab_of("about");
     if (ti < 0) ti = tab_of("display");
     for (int i = 0; i < 16; i++) used[i] = 0;
     add_sect("Film Simulation", 0, PROC(ICON_FILM), SK_SHELF, looks_tab, -1);
     add_sect("Live LUT", 0, PROC(ICON_LUT), SK_LUT, looks_tab, -1);
+    if (tp >= 0) { add_sect("Colour & FX", "HSL, film borders and date stamp", IC_PALETTE, SK_PAGES, tp, -1); used[tp] = 1; }
     if (looks_tab >= 0) used[looks_tab] = 1;
     if (tv >= 0) { add_sect("Video", "Recording limits, hidden bitrates, audio", IC_VIDEOCAM, SK_PAGES, tv, -1); used[tv] = 1; }
     if (te >= 0 || tf >= 0) { add_sect(te >= 0 && tf >= 0 ? "Exposure & Focus" : te >= 0 ? "Exposure" : "Focus", "Exposure in M, Auto ISO, AF point scope", IC_EXPOSURE, SK_PAGES, te >= 0 ? te : tf, te >= 0 ? tf : -1); if (te >= 0) used[te] = 1; if (tf >= 0) used[tf] = 1; }
@@ -229,7 +230,14 @@ void menu_run_app(void (*draw)(int, int, int, int, u32), int (*key)(u32))
     if (draw && sp + 1 < 10) { stk[sp].sel = L.sel; stk[sp].scroll = L.scroll_to; sp++; stk[sp].scr = SC_APP; go_transition(); }
 }
 /* ---------------------------------------------------------------- building screens */
-static void view_add(const item *it, const page *pg, int idx) { if (nvr < MAXR) { vr[nvr].it = it; vr[nvr].pg = pg; vr[nvr].idx = (short)idx; nvr++; } }
+static int item_hidden(const item *it)
+{
+    if (!it) return 0;
+    if (it->val == &still_date_style && !still_date) return 1;
+    if (it->val == &still_glow_str && !still_glow) return 1;
+    return 0;
+}
+static void view_add(const item *it, const page *pg, int idx) { if (!item_hidden(it) && nvr < MAXR) { vr[nvr].it = it; vr[nvr].pg = pg; vr[nvr].idx = (short)idx; nvr++; } }
 static int skip_in_finetune(const item *it)
 {
     if (it->type == IT_SUB && it->sub && s_has(it->sub->title, "librar")) return 1;   /* the look and LUT browsers: the shelf and Live LUT replace them */
@@ -395,7 +403,37 @@ static void push(int scr, int sect, const page *pg)
     stk[sp].scr = scr; stk[sp].sect = sect; stk[sp].pg = pg; stk[sp].sel = 0; stk[sp].scroll = 0;
     enter(1); go_transition();
 }
-static void pop(void) { if (stk[sp].scr == SC_APP) app_draw = 0; if (s9_ret && sp <= 1) { s9_return(0); return; } if (sp == 0) { menu_close(); return; } sp--; enter(0); go_transition(); }   /* S9: */
+static void refresh_view_keep_sel(void)
+{
+    if (stk[sp].scr != SC_PAGE) return;
+    const item *cur = (L.n && L.sel < nvr) ? vr[L.sel].it : 0;
+    build_view(&stk[sp]);
+    int ns = 0;
+    if (cur) for (int i = 0; i < nvr; i++) if (vr[i].it == cur) { ns = i; break; }
+    L.sel = clampi(ns, 0, L.n ? L.n - 1 : 0);
+    if (L.n) { int g = 0; while (!list_ok(L.sel) && g++ < L.n) L.sel = (L.sel + 1) % L.n; list_show(L.sel, 1); }
+    m_prewarm = 1;
+}
+static void maybe_refresh_cond(const item *it)
+{
+    if (!it || stk[sp].scr != SC_PAGE) return;
+    if (it->val == &still_date || it->val == &still_glow || (it->type == IT_ACTION && s_has(it->label, "Still FX")))
+        refresh_view_keep_sel();
+}
+static void pop(void)
+{
+    int was_detail = stk[sp].scr == SC_DETAIL;
+    if (stk[sp].scr == SC_APP) app_draw = 0;
+    if (s9_ret && sp <= 1) { s9_return(0); return; }
+    if (sp == 0) { menu_close(); return; }
+    sp--; enter(0);
+    if (was_detail && stk[sp].scr == SC_SHELF && sh_group == SH_FAVOR) {
+        int at = shelf_fill(SH_FAVOR, dt_film);
+        if (sh_n == 0) { sh_target = 0; shelf_switch(1); }
+        else { sh_target = clampi(at, 0, sh_n - 1); sh_pos.x = sh_target << 16; sh_pos.v = 0; }
+    }
+    go_transition();
+}   /* S9: */
 static void home(void) { if (s9_ret) { s9_return(0); return; } app_draw = 0; sp = 0; enter(0); go_transition(); }   /* S9: */
 static void open_section(int i)
 {
@@ -452,7 +490,7 @@ static void open_picker(const item *it)
 static void pick_apply(int k)
 {
     const item *it = picker; picker = 0; pick_pend = -1;
-    if (it && it->val && k >= 0 && k < it->nch && *it->val != k) { *it->val = k; if (it->changed) it->changed(it); }
+    if (it && it->val && k >= 0 && k < it->nch && *it->val != k) { *it->val = k; if (it->changed) it->changed(it); maybe_refresh_cond(it); }
 }
 static void lut_op_changed(const item *it) { (void)it; lp_idx = -2; if (cfg.lut) feat_apply_engine(); }
 static const item lut_op_item = { "Opacity", IT_INT, 0, IC_LAYERS, &ui_lut_strength, 0, 0, 0, 100, 10, "%", lut_op_changed, 0, "0% = the base only (camera style, or plain V-Log L), 100% = the full LUT", 0 };
@@ -477,7 +515,7 @@ static void activate(const item *it, int from_touch_x)
     switch (it->type) {
     case IT_TOGGLE: change(it, 1); break;
     case IT_CHOICE: if (it->nch <= 3 && from_touch_x < 0) change(it, 1); else open_picker(it); break;
-    case IT_ACTION: if ((it->flags & FL_DANGER) || s_has(it->label, "restore default")) { confirm = it; conf_focus = 1; } else if (it->changed) it->changed(it); break;
+    case IT_ACTION: if ((it->flags & FL_DANGER) || s_has(it->label, "restore default")) { confirm = it; conf_focus = 1; } else if (it->changed) { it->changed(it); maybe_refresh_cond(it); } break;
     case IT_SUB: if (it->sub) push(SC_PAGE, -1, it->sub); break;
     case IT_INT: if (from_touch_x >= 0 && it->val) { open_adjust(it); break; }
         if (from_touch_x < 0 && it->val) { int st = it->step ? it->step : 1; if (*it->val + st > it->max) { *it->val = it->min; if (it->changed) it->changed(it); } else change(it, 1); } break;
@@ -498,13 +536,40 @@ static void lut_activate(int r, int dx)
     }
 }
 /* ---------------------------------------------------------------- keys */
+static void hsl_switch_mode(int mode)
+{
+    const page *np = pages_hsl_page(mode);
+    if (!np || stk[sp].pg == np) return;
+    int keep_sel = L.sel, keep_scroll = L.scroll_to;
+    stk[sp].pg = np;
+    build_view(&stk[sp]);
+    L.sel = clampi(keep_sel, 0, L.n ? L.n - 1 : 0);
+    L.scroll_to = clampi(keep_scroll, 0, list_max_scroll());
+    L.scroll.x = L.scroll_to << 16; L.scroll.v = 0;
+    L.hl.x = L.y[L.sel] << 16; L.hl.v = 0;
+    L.hlh.x = L.h[L.sel] << 16; L.hlh.v = 0;
+    help_t0 = now; m_prewarm = 1;
+}
+static void hsl_zero_cur(void)
+{
+    if (!L.n || L.sel >= nvr) return;
+    const item *it = vr[L.sel].it;
+    if (!it || !it->val) return;
+    if (*it->val != 0) { *it->val = 0; if (it->changed) it->changed(it); }
+    menu_toast("Reset to 0", 900);
+}
 static void key_page(u32 k)
 {
     const item *it = L.n ? vr[L.sel].it : 0;
+    int hm = pages_is_hsl(stk[sp].pg);
+    if (hm >= 0) {
+        if (k & K_PLAY) { hsl_switch_mode((hm + 1) % 3); return; }
+        if (k & K_AFAE) { hsl_zero_cur(); return; }
+    }
     if (k & K_UP) list_move(-1, 1);
     if (k & K_DOWN || k & K_DIAL) list_move(1, 1);
-    if (k & K_LEFT) { if (it && (it->type == IT_TOGGLE || it->type == IT_CHOICE || it->type == IT_INT)) change(it, -1); else pop(); }
-    if (k & K_RIGHT) { if (it && (it->type == IT_TOGGLE || it->type == IT_CHOICE || it->type == IT_INT)) change(it, 1); else if (it && it->type == IT_SUB) activate(it, -1); }
+    if (k & K_LEFT) { if (it && (it->type == IT_TOGGLE || it->type == IT_CHOICE || it->type == IT_INT)) { change(it, -1); maybe_refresh_cond(it); } else pop(); }
+    if (k & K_RIGHT) { if (it && (it->type == IT_TOGGLE || it->type == IT_CHOICE || it->type == IT_INT)) { change(it, 1); maybe_refresh_cond(it); } else if (it && it->type == IT_SUB) activate(it, -1); }
     if (k & K_MENU) activate(it, -1);
 }
 static void lut_level_go(int lvl, int cat)          /* move within the Live LUT screen: 0 categories, 1 list, 2 settings */
@@ -519,8 +584,8 @@ static void lut_level_go(int lvl, int cat)          /* move within the Live LUT 
     help_t0 = now;
 }
 static void lut_open_cat(int cat) { lut_level_go(1, cat); }
-static void lut_open_set(void) { lut_level_go(2, lut_cat); }
-static void lut_back(void) { int cat = lut_level == 1 ? lut_cat : -3; lut_level_go(0, cat); }
+static void lut_open_set(void) { lut_set_from = lut_level; lut_level_go(2, lut_cat); }
+static void lut_back(void) { if (lut_level == 2 && lut_set_from == 1) { lut_level_go(1, lut_cat); return; } int cat = lut_level == 1 ? lut_cat : -3; lut_level_go(0, cat); }
 static void menu_back(void) { if (stk[sp].scr == SC_LUT && lut_level > 0) { lut_back(); go_transition(); return; } pop(); }
 /* favourite / unfavourite the highlighted LUT (shared by the AF/AE key and the on-screen Fav button) */
 static void lut_fav_toggle(void)
@@ -549,7 +614,9 @@ static void key_lut(u32 k)
     /* level 1: a category's LUT list */
     if (k & K_UP) list_move(-1, 1);
     if (k & K_DOWN || k & K_DIAL) list_move(1, 1);
+    if (k & K_LEFT) { lut_back(); go_transition(); return; }
     if (k & (K_MENU | K_RIGHT)) { if (lr_kind[r] == LR_LUT) lut_activate(r, 0); }
+    if (k & K_PLAY) { lut_open_set(); go_transition(); return; }
     if ((k & K_AFAE) && lr_kind[r] == LR_LUT) lut_fav_toggle();       /* AF/AE lock (plus the on-screen Fav button) */
 }
 static void shelf_step(int d) { int t = sh_target + d; if (t < 0) { sh_nudge = -1; return; } if (t >= sh_n) { sh_nudge = 1; return; } sh_target = t; }
@@ -589,18 +656,36 @@ static void detail_step(int d)
     int i = 0; while (i < sh_n && sh_list[i] != dt_film) i++;
     i += d; if (i < 0 || i >= sh_n) return; dt_film = sh_list[i]; sh_target = i; sh_pos.x = i << 16; dt_spin.x = (d > 0 ? Q16(1) : -Q16(1)) / 6; dt_spin.v = 0;
 }
+static void detail_fav_toggle(void)
+{
+    if (dt_film < 0) return;
+    fav_film_toggle(dt_film);
+    menu_toast(fav_film(dt_film) ? "Added to favourites" : "Removed from favourites", 1200);
+}
 static void key_detail(u32 k)
 {
     if (k & K_LEFT) detail_step(-1);
     if (k & (K_RIGHT | K_DIAL)) detail_step(1);
     if (k & (K_UP | K_DOWN)) dt_focus = !dt_focus;
+    if (k & K_AFAE) detail_fav_toggle();
     if (k & K_MENU) { if (dt_focus) push(SC_PAGE, SECT_FINETUNE, 0); else if (dt_film == cfg.look && dt_film) { load_film(0, 0); menu_toast("Film unloaded: camera style", 1500); } else { load_film(dt_film, 1); menu_toast("Loaded", 1200); } }
 }
-/* home (touch pass): the film card (with its Fine-tune button) and a grid of tiles: 3 across, then rows of 2 */
+/* home (touch pass): the film card (with its Fine-tune button) and a grid of tiles: 3+3+2 for 8 tiles, else 3 across then rows of 2 */
 static void tile_rect(int i, int *x, int *y, int *w, int *h)          /* i: section 1..nsects-1 */
 {
-    int n = nsects - 1, k = i - 1, first = n < 3 ? n : 3, rows = 1 + (n - first + 1) / 2, th = (HOME_BOT - LIST_Y - (rows - 1) * GAP) / rows, r, c, cols;
-    if (k < first) { r = 0; c = k; cols = first; } else { r = 1 + (k - first) / 2; c = (k - first) % 2; cols = (r == rows - 1 && (n - first) % 2) ? 1 : 2; }
+    int n = nsects - 1, k = i - 1, r, c, cols, rows;
+    if (n == 8) {
+        rows = 3;
+        if (k < 3) { r = 0; c = k; cols = 3; }
+        else if (k < 6) { r = 1; c = k - 3; cols = 3; }
+        else { r = 2; c = k - 6; cols = 2; }
+    } else {
+        int first = n < 3 ? n : 3;
+        rows = 1 + (n - first + 1) / 2;
+        if (k < first) { r = 0; c = k; cols = first; }
+        else { r = 1 + (k - first) / 2; c = (k - first) % 2; cols = (r == rows - 1 && (n - first) % 2) ? 1 : 2; }
+    }
+    int th = (HOME_BOT - LIST_Y - (rows - 1) * GAP) / rows;
     *w = (HG_W - (cols - 1) * GAP) / cols; *x = HG_X + c * (*w + GAP); *y = LIST_Y + r * (th + GAP); *h = th;
 }
 #define FT_H 96                                       /* the card's Fine-tune button zone */
@@ -754,7 +839,7 @@ static void lut_preview_tick(void)
  * (momentum, rubber band), horizontal on a number row scrubs the value, from the left edge goes back, elsewhere on a section
  * page switches section; a release off the target cancels. Steppers repeat while held (380 ms, then faster). */
 #define HT(t, i) ((t) << 12 | ((i) & 0xfff))
-enum { T_ROW = 1, T_TILE, T_CARD, T_FT, T_OPT, T_OK, T_CANCEL, T_DONE, T_SCRIM, T_MINUS, T_PLUS, T_SLIDE, T_SHTAB, T_CAN, T_INFO, T_DTBTN, T_DTNAV, T_PEEK, T_FAV };
+enum { T_ROW = 1, T_TILE, T_CARD, T_FT, T_OPT, T_OK, T_CANCEL, T_DONE, T_SCRIM, T_MINUS, T_PLUS, T_SLIDE, T_SHTAB, T_CAN, T_INFO, T_DTBTN, T_DTNAV, T_PEEK, T_FAV, T_HSLTAB, T_HSLZERO, T_LUTSET };
 static int section_page(void) { const frame *f = &stk[sp]; return f->scr == SC_PAGE && !f->pg && f->sect >= 0 && f->sect < nsects && !s9_ret; }
 static int section_next(int d) { for (int i = stk[sp].sect + d; i >= 0 && i < nsects; i += d) if (sects[i].kind == SK_PAGES) return i; return -1; }
 static void section_step(int d)
@@ -803,7 +888,10 @@ static void fire(int id, int x, int y)
     case T_DTBTN: dt_focus = i; key_detail(K_MENU); break;
     case T_DTNAV: detail_step(i ? 1 : -1); break;
     case T_PEEK: if (i == 3) peek_enter(); else if (i == 0) key_peek(K_LEFT); else if (i == 1) key_peek(K_RIGHT); else peek_exit(); break;
-    case T_FAV: if (s == SC_SHELF) shelf_fav_toggle(); else if (s == SC_LUT) lut_fav_toggle(); break;
+    case T_FAV: if (s == SC_SHELF) shelf_fav_toggle(); else if (s == SC_LUT) lut_fav_toggle(); else if (s == SC_DETAIL) detail_fav_toggle(); break;
+    case T_HSLTAB: if (s == SC_PAGE) hsl_switch_mode(i); break;
+    case T_HSLZERO: if (s == SC_PAGE) hsl_zero_cur(); break;
+    case T_LUTSET: if (s == SC_LUT) { lut_open_set(); go_transition(); } break;
     }
     if (ui_sig() != sig) { tap_t = now; tap_x = x; tap_y = y; }
 }
@@ -1103,7 +1191,20 @@ static void draw_page(void)
           if (L.n && !moving) { g_clip(PV_X, PV_Y, PV_W, PV_H); preview_item(&vr[L.sel]); g_noclip(); } }
         draw_list_rows(prow, page_scrub);
     const item *it = L.n ? vr[L.sel].it : 0;
-    if (!touch_mode) { hint h[] = { { "^v", "Select", K_DOWN }, { "<>", "Change", K_RIGHT }, { "SET", set_label(it), K_MENU }, { "Fn2", "Back", K_FN2 }, { "DISP", "Peek", K_DISP } }; ui_hints(h, 5); }
+    int hm = pages_is_hsl(stk[sp].pg);
+    if (hm >= 0) {
+        int pw = (PV_W - 32 - 8) / 3, py = PV_Y + 254;
+        for (int m = 0; m < 3; m++) ui_hit(PV_X + 16 + m * (pw + 4), py - 6, pw, 40, HT(T_HSLTAB, m), 0);
+        if (touch_mode) {
+            int pid = pressed_id();
+            ui_button(PV_X + 16, PV_Y + 300, PV_W - 32, 42, "Zero band", 0, 0, pid == HT(T_HSLZERO, 0));
+            ui_hit(PV_X + 12, PV_Y + 294, PV_W - 24, 54, HT(T_HSLZERO, 0), 0);
+        }
+    }
+    if (!touch_mode) {
+        if (hm >= 0) { static const hint hh[] = { { "^v", "Select", K_DOWN }, { "<>", "Change", K_RIGHT }, { "PLAY", "H/S/L", K_PLAY }, { "AF", "Reset", K_AFAE }, { "Fn2", "Back", K_FN2 }, { "DISP", "Peek", K_DISP } }; ui_hints(hh, 6); }
+        else { hint h[] = { { "^v", "Select", K_DOWN }, { "<>", "Change", K_RIGHT }, { "SET", set_label(it), K_MENU }, { "Fn2", "Back", K_FN2 }, { "DISP", "Peek", K_DISP } }; ui_hints(h, 5); }
+    }
     scrub_bubble();
 }
 /* ---------------------------------------------------------------- home */
@@ -1113,6 +1214,15 @@ static const char *sect_sub(int i, char *b)
     if (s->kind == SK_SHELF) { if (cfg.look) { s_cat(b, film_name(cfg.look)); s_cat(b, tr(" loaded")); } else s_cat(b, tr("Camera style")); s_cat(b, "  ·  "); fmt_int(t, look_count() + 1); s_cat(b, t); s_cat(b, tr(" films on the shelf")); return b; }
     if (s->kind == SK_LUT) { if (cfg.lut > 0 && cfg.lut <= n_luts) { s_cat(b, lut_name[cfg.lut - 1]); }
         else { s_cat(b, tr("Off  ·  ")); fmt_int(t, n_luts); s_cat(b, t); s_cat(b, tr(" LUTs")); } return b; }
+    if (s->ntabs == 1 && s_has(s->title, "colour & fx")) {
+        int hsl_on = mixer_active() || hsl_luma_active();
+        int fx_on = (still_border != 0) || (still_date != 0) || (still_glow != 0);
+        if (hsl_on && fx_on) s_cat(b, tr("HSL  ·  Still FX"));
+        else if (hsl_on) s_cat(b, "HSL");
+        else if (fx_on) s_cat(b, tr("Still FX active"));
+        else if (s->sub) s_cat(b, s->sub);
+        return b;
+    }
     int k = 0;                                                        /* what is switched on here */
     for (int j = 0; j < s->ntabs && k < 2; j++) { const page *p = g_tabs[s->tabs[j]];
         for (int q = 0; q < p->n && k < 2; q++) { const item *it = &p->items[q]; if (!it->val || (it->flags & FL_RESEARCH)) continue;
@@ -1127,7 +1237,7 @@ static void home_tile(int i, int focus, int pressed)
     if (!band_vis(y - 4, y + h + 4)) return;
     g_rrect(x, y, w, h, 16, pressed ? ui_gray(30) : C_CARD);
     if (pressed) ui_press_fill(x, y, w, h, 16);
-    int on = s->kind == SK_LUT && cfg.lut > 0;
+    int on = (s->kind == SK_LUT && cfg.lut > 0) || (s->ntabs == 1 && s_has(s->title, "colour & fx") && (mixer_active() || hsl_luma_active() || still_border || still_date || still_glow));
     icon_at(s->icon, x + 32, y + 32, focus || on ? C_ACCENT : C_TEXT2);
     if (on) g_disc((x + w - 22) * 256, (y + 22) * 256, 5 * 256, C_ACCENT);
     sect_sub(i, b);
@@ -1225,9 +1335,10 @@ static void preview_lut(void)
     int k = L.n ? lr_kind[L.sel] : 0;
     const char *h = k == LR_OFF ? "Switch the 3D LUT stage off: the camera's own colour" : k == LR_STRENGTH ? "0% = the base only (camera style, or plain V-Log L), 100% = the full LUT" : k == LR_BASE ? "V-Log L: NOVA sets the V-Log L curve and feeds the LUT V-Log, as Lumix Real Time LUTs"
                   : k == LR_MODE ? (lut_mode_item->help ? lut_mode_item->help : "") : k == LR_CAT ? "Open this category of LUTs" : k == LR_CATSET ? "Off, opacity, input base and LUT input mode" : "Tap to load it into the camera's 9x9x9 colour table, tap again to switch it off";
-    int lines = (PV_Y + PV_H - 40 - (wy + 44)) / 21; if (lines > 0) ui_wrap(&F_SM, h, PV_X + 14, wy + 50, PV_W - 28, 21, C_TEXT2, 1, lines > 5 ? 5 : lines);
-    if (lp_want != lp_idx) g_textb_c(&F_XS, cx, PV_Y + PV_H - 14, "READING THE CARD…", C_TEXT3, 32);
-    else { b[0] = 0; s_cat(b, tr("OPACITY ")); char t[8]; fmt_int(t, ui_lut_strength); s_cat(b, t); s_cat(b, "%"); g_textb_c(&F_XS, cx, PV_Y + PV_H - 14, lp_ok ? b : "LUT PREVIEW", C_TEXT3, 40); }
+    int bot = PV_Y + PV_H - (touch_mode && lut_level == 1 ? 56 : 0);
+    int lines = (bot - 40 - (wy + 44)) / 21; if (lines > 0) ui_wrap(&F_SM, h, PV_X + 14, wy + 50, PV_W - 28, 21, C_TEXT2, 1, lines > 5 ? 5 : lines);
+    if (lp_want != lp_idx) g_textb_c(&F_XS, cx, bot - 14, "READING THE CARD…", C_TEXT3, 32);
+    else { b[0] = 0; s_cat(b, tr("OPACITY ")); char t[8]; fmt_int(t, ui_lut_strength); s_cat(b, t); s_cat(b, "%"); g_textb_c(&F_XS, cx, bot - 14, lp_ok ? b : "LUT PREVIEW", C_TEXT3, 40); }
 }
 static void draw_lut(void)
 {
@@ -1240,12 +1351,19 @@ static void draw_lut(void)
     if (!touch_mode) {
         if (lut_level == 0) { hint h[] = { { "^v", "Select", K_DOWN }, { ">", "Open", K_RIGHT }, { "Fn2", "Back", K_FN2 }, { "DISP", "Peek", K_DISP } }; ui_hints(h, 4); }
         else if (lut_level == 2) { hint h[] = { { "^v", "Select", K_DOWN }, { "<>", "Change", K_RIGHT }, { "SET", "Apply", K_MENU }, { "Fn2", "Back", K_FN2 } }; ui_hints(h, 4); }
-        else { hint h[] = { { "^v", "Select", K_DOWN }, { "SET", k == LR_LUT && cfg.lut == lr_val[L.sel] + 1 ? "Off" : "Load", K_MENU }, { "AF", "Fav", K_AFAE }, { "Fn2", "Back", K_FN2 }, { "DISP", "Peek", K_DISP } }; ui_hints(h, 5); }
+        else {
+            static const hint hl_on[]  = { { "^v", "Select", K_DOWN }, { "SET", "Off",  K_MENU }, { "AF", "Fav", K_AFAE }, { "PLAY", "Settings", K_PLAY }, { "<", "Back", K_LEFT }, { "DISP", "Peek", K_DISP } };
+            static const hint hl_off[] = { { "^v", "Select", K_DOWN }, { "SET", "Load", K_MENU }, { "AF", "Fav", K_AFAE }, { "PLAY", "Settings", K_PLAY }, { "<", "Back", K_LEFT }, { "DISP", "Peek", K_DISP } };
+            ui_hints((k == LR_LUT && cfg.lut == lr_val[L.sel] + 1) ? hl_on : hl_off, 6);
+        }
     }
-    else if (lut_level == 1) {                          /* touch: an on-screen Fav for the highlighted LUT */
+    else if (lut_level == 1) {                          /* touch: compact Fav & Settings inside the bottom of the preview card (no overlap) */
         int on = L.n && L.sel < nlr && lr_kind[L.sel] == LR_LUT && fav_lut(lr_val[L.sel]);
-        ui_button(SCR_W - 148, SCR_H - 52, 136, 44, on ? "Favourited" : "Favourite", 0, 0, pressed_id() == HT(T_FAV, 0));
-        ui_hit(SCR_W - 160, SCR_H - 84, 160, 84, HT(T_FAV, 0), 0);
+        int bw = (PV_W - 22) / 2, by = PV_Y + PV_H - 48, pid = pressed_id();
+        ui_button(PV_X + 8, by, bw, 40, on ? "Favourited" : "Fav", on, 0, pid == HT(T_FAV, 0));
+        ui_hit(PV_X + 4, by - 8, bw + 6, 56, HT(T_FAV, 0), 0);
+        ui_button(PV_X + 14 + bw, by, bw, 40, "Settings", 0, 0, pid == HT(T_LUTSET, 0));
+        ui_hit(PV_X + 12 + bw, by - 8, bw + 8, 56, HT(T_LUTSET, 0), 0);
     }
     if (tc.down && tc.mode == M_SCRUB) { char c[12]; fmt_int(c, ui_lut_strength); s_cat(c, "%"); ui_bubble(clampi(tc.x, 60, PV_X - 60), row_y(tc.id & 0xfff) + 4, c); }
 }
@@ -1388,7 +1506,10 @@ static void draw_detail(void)
     g_textb_r(&F_XS, CARD_X + CARD_W - 24, CARD_Y + 284, "VS CAMERA", ui_gray(70), 24);
     detail_curve(CARD_X + 24, CARD_Y + 296, CARD_W - 48, 64);
     upper(b, film_brand(f), sizeof b); g_textb(&F_XS, x, 92, b, C_ACCENT, 64);
-    g_textb_fit(&F_LG, x, 128, film_name(f), C_TEXT, 0, 360);
+    g_textb_fit(&F_LG, x, 128, film_name(f), C_TEXT, 0, 316);
+    { int fon = f >= 0 && fav_film(f);
+      icon_at(IC_STAR, SCR_W - 36, 114, fon ? C_ACCENT : ui_gray(72));
+      ui_hit(SCR_W - 76, 80, 76, 68, HT(T_FAV, 0), 0); }
     b[0] = 0; s_cat(b, s->process); s_cat(b, tr("  ·  ISO ")); fmt_int(t, s->iso); s_cat(b, t); s_cat(b, "  ·  "); s_cat(b, f > n_looks ? "Card" : s->kind);
     g_textb_fit(&F_SM, x, 154, b, C_TEXT2, 0, 360);
     ui_wrap(&F_SM, film_desc(f), x, 178, 360, 20, C_TEXT3, 0, 2);
@@ -1409,7 +1530,12 @@ static void draw_detail(void)
     b[0] = 0; if (f > 0 && lutf) { s_cat(b, "3D LUT \""); s_cat(b, feat_film_var_name(f, dt_var(f))); s_cat(b, "\""); if (feat_film_nvar(f)) { s_cat(b, "  ·  "); fmt_int(t, feat_film_nvar(f)); s_cat(b, t); s_cat(b, tr(" variants in Fine-tune")); } }
     else if (f > 0) { s_cat(b, "NOVA look \""); s_cat(b, look_get(f)->name); s_cat(b, "\"  ·  ‹ › previous / next film"); } else s_cat(b, tr("No film: whatever Photo Style the camera is set to"));
     g_textb_fit(&F_SM, x, HINTS_Y - 12, b, C_TEXT3, 0, SCR_W - x - 20);
-    if (!touch_mode) { hint h[] = { { "<>", "Film", K_RIGHT }, { "^v", "Button", K_DOWN }, { "SET", dt_focus ? "Fine-tune" : loaded ? "Unload" : "Load", K_MENU }, { "Fn2", "Back", K_FN2 } }; ui_hints(h, 4); }
+    if (!touch_mode) {
+        static const hint hd_ft[] = { { "<>", "Film", K_RIGHT }, { "^v", "Button", K_DOWN }, { "SET", "Fine-tune", K_MENU }, { "AF", "Fav", K_AFAE }, { "Fn2", "Back", K_FN2 } };
+        static const hint hd_un[] = { { "<>", "Film", K_RIGHT }, { "^v", "Button", K_DOWN }, { "SET", "Unload",    K_MENU }, { "AF", "Fav", K_AFAE }, { "Fn2", "Back", K_FN2 } };
+        static const hint hd_ld[] = { { "<>", "Film", K_RIGHT }, { "^v", "Button", K_DOWN }, { "SET", "Load",      K_MENU }, { "AF", "Fav", K_AFAE }, { "Fn2", "Back", K_FN2 } };
+        ui_hints(dt_focus ? hd_ft : loaded ? hd_un : hd_ld, 5);
+    }
 }
 /* ---------------------------------------------------------------- tools that draw themselves */
 static void draw_app(void)
