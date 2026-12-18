@@ -75,6 +75,7 @@ static volatile int drv_target = 0;
 static volatile int drv_last_pos = 0;
 static volatile int drv_stall_cnt = 0;
 static u32 drv_t0 = 0;
+static u32 drv_step_t0 = 0;
 static u32 mf_t0 = 0;
 static int applied_on = 0;
 static int applied_slot = -1;
@@ -422,96 +423,58 @@ extern void snap_hw_step_cmd(int delta_steps);
 static int lens_hook_ensure(int on) { (void)on; return 0; }
 void snap_lens_hook_after(void) {}
 #else
-extern void lens_tramp(void);
-#define SNAP_LENS_SITE  0x00268668u   /* v1.2 b.w 0x2676d8 (v1.3: 0x002686ec -> b.w 0x26775c) */
-#define SNAP_LENS_DISP  0x002676d8u   /* v1.2 dispatcher   (v1.3: 0x0026775c, +0x84 high) */
-static const u8 LENS_ORIG[4] = { 0xff, 0xf7, 0x36, 0xb8 };
-static int lens_hooked = 0;
-static volatile int lens_mode_injected = 0;
-static u32 lens_r8_base = 0;          /* [lens_disp + 0x200] + 0x88 (v1.3: 0x01ddb830) */
-static u32 lens_r4_base = 0;          /* [lens_disp + 0x204]        (0x0206e264) */
-static u32 lens_ip_base = 0;          /* [lens_disp + 0x21c]        (v1.3: 0x01dd3f90) */
+#define SNAP_LENS_DISP  0x002676d8u   /* lens dispatcher (literal pool +0x204 -> r4 = 0x0206e264) */
+#define SNAP_LENS_CMD   0x00267672u   /* lens_cmd_send(u32 cmd): enqueues into 0x2604fe lens SPI queue */
+static u32 lens_r4_base = 0;
 
 static int lens_hook_ensure(int on)
 {
     if (on) {
-        if (lens_hooked) return 0;
-        /* Verify exact original bytes before patching */
-        u32 orig = (u32)p_peek16(SNAP_LENS_SITE) | ((u32)p_peek16(SNAP_LENS_SITE + 2) << 16);
-        if (orig != 0xb836f7ffu) return -1;
-        /* Read RAM struct pointers directly from the dispatcher's own literal pool (v1.2 & v1.3 safe) */
-        u32 p_r8 = p_peek32(SNAP_LENS_DISP + 0x200u);
+        if (lens_r4_base) return 0;
         u32 p_r4 = p_peek32(SNAP_LENS_DISP + 0x204u);
-        u32 p_ip = p_peek32(SNAP_LENS_DISP + 0x21cu);
-        if (p_r8 < 0x01000000u || p_r4 < 0x01000000u || p_ip < 0x01000000u) return -1;
-        lens_r8_base = p_r8 + 0x88u;
+        if (p_r4 < 0x01000000u) return -1;
         lens_r4_base = p_r4;
-        lens_ip_base = p_ip;
-
-        /* Encode Thumb-2 unconditional b.w lens_tramp */
-        i32 off = (i32)(((u32)lens_tramp & ~1u) - (SNAP_LENS_SITE + 4u));
-        u32 s  = ((u32)off >> 24) & 1u;
-        u32 i1 = ((u32)off >> 23) & 1u;
-        u32 i2 = ((u32)off >> 22) & 1u;
-        u32 j1 = (~(i1 ^ s)) & 1u;
-        u32 j2 = (~(i2 ^ s)) & 1u;
-        u16 h1 = (u16)(0xf000u | (s << 10) | (((u32)off >> 12) & 0x3ffu));
-        u16 h2 = (u16)(0x9000u | (j1 << 13) | (j2 << 11) | (((u32)off >> 1) & 0x7ffu));
-        u8 b[4] = { (u8)h1, (u8)(h1 >> 8), (u8)h2, (u8)(h2 >> 8) };
-        p_code_patch(SNAP_LENS_SITE, b, 4);
-        lens_hooked = 1;
         return 0;
-    } else if (lens_hooked) {
-        p_code_patch(SNAP_LENS_SITE, LENS_ORIG, 4);
-        lens_hooked = 0;
-        lens_mode_injected = 0;
     }
     return 0;
 }
 
 static void snap_hw_step_cmd(int delta_steps)
 {
-    if (!lens_hooked || !lens_ip_base || !lens_r8_base || !lens_r4_base) return;
-    u8 cur_m = p_peek8(lens_ip_base + 0x6cdu);
-    dbg_mode_seen = (int)cur_m;
-    /* Yield if firmware or user focus ring is already driving the lens this frame */
-    if (cur_m != 0) return;
+    if (!lens_r4_base) return;
     u16 spd = p_peek16(lens_r4_base + 0x4b2u);
     if (!spd) spd = 0x0040u;
     dbg_spd = (int)spd;
+    dbg_mode_seen = (int)p_peek8(lens_r4_base + 0x3eeu);
     int mag = delta_steps < 0 ? -delta_steps : delta_steps;
+    void (*send_cmd)(u32) = (void (*)(u32))(SNAP_LENS_CMD | 1u);
+
     if (snap_cmd == 0) {
-        /* Case 3: cmd 0x22 relative step */
-        p_poke16(lens_r8_base + 0x0au, spd);
-        p_poke16(lens_r8_base + 0x0cu, (u16)(i16)drv_target);
-        p_poke16(lens_r8_base + 0x0eu, (u16)(i16)delta_steps);
-        p_poke8(lens_ip_base + 0x6cdu, 3u);
-        lens_mode_injected = 3;
+        /* cmd 0x22: relative step ([r4+0x3ea]=target, [r4+0x3ec]=delta, [r4+0x9ca]=spd) */
+        p_poke16(lens_r4_base + 0x3eau, (u16)(i16)drv_target);
+        p_poke16(lens_r4_base + 0x3ecu, (u16)(i16)delta_steps);
+        p_poke16(lens_r4_base + 0x9cau, spd);
+        send_cmd(0x22u);
     } else if (snap_cmd == 1 || snap_cmd == 2) {
-        /* Case 1: cmd 0x1f directional step ([ip+0]=dir, [ip+0x6d8]=steps) */
+        /* cmd 0x1f: directional step ([r4+0x3ee]=dir, [r4+0x3e8]=mag, [r4+0x9ca]=spd) */
         u8 dir = (snap_cmd == 1) ? (delta_steps > 0 ? 1u : 0u) : (delta_steps > 0 ? 0u : 1u);
-        p_poke8(lens_ip_base + 0x00u, dir);
-        p_poke16(lens_ip_base + 0x6d8u, (u16)mag);
-        p_poke8(lens_ip_base + 0x6cdu, 1u);
-        lens_mode_injected = 1;
+        p_poke8(lens_r4_base + 0x3eeu, dir);
+        p_poke16(lens_r4_base + 0x3e8u, (u16)mag);
+        p_poke16(lens_r4_base + 0x9cau, spd);
+        send_cmd(0x1fu);
     } else {
-        /* Case 2: cmd 0x20 drive ([ip+0]=dir, [ip+0x6d8]=steps) */
+        /* cmd 0x20: drive ([r4+0x3ef]=dir, [r4+0x3e8]=mag, [r4+0x3e6]=mag, [r4+0x9ca]=spd) */
         u8 dir = delta_steps > 0 ? 1u : 0u;
-        p_poke8(lens_ip_base + 0x00u, dir);
-        p_poke16(lens_ip_base + 0x6d8u, (u16)mag);
-        p_poke8(lens_ip_base + 0x6cdu, 2u);
-        lens_mode_injected = 2;
+        p_poke8(lens_r4_base + 0x3efu, dir);
+        p_poke16(lens_r4_base + 0x3e8u, (u16)mag);
+        p_poke16(lens_r4_base + 0x3e6u, (u16)mag);
+        p_poke16(lens_r4_base + 0x9cau, spd);
+        send_cmd(0x20u);
     }
     dbg_sent++;
 }
 
-void snap_lens_hook_after(void)
-{
-    if (lens_mode_injected && lens_ip_base) {
-        if (p_peek8(lens_ip_base + 0x6cdu) == (u8)lens_mode_injected) p_poke8(lens_ip_base + 0x6cdu, 0u);
-        lens_mode_injected = 0;
-    }
-}
+void snap_lens_hook_after(void) {}
 #endif
 #else
 static int lens_hook_ensure(int on) { (void)on; return -1; }
@@ -523,7 +486,7 @@ void snap_lens_hook_step(void)
 #if SNAP_MOTOR_HOOK_READY
     dbg_hooks++;
     if (drv_state != SNAP_DRV_SEEKING) return;
-    if (p_recording() || st_focus_mode() != ST_FOCUS_MF) {
+    if (p_recording() || (get_focus_mode() != ST_FOCUS_MF && st_focus_mode() != ST_FOCUS_MF)) {
         drv_state = SNAP_DRV_IDLE;
         return;
     }
@@ -566,6 +529,7 @@ static void start_seek_current_slot(void)
     drv_last_pos = st_focus_pos();
     drv_stall_cnt = 0;
     drv_t0 = p_ticks();
+    drv_step_t0 = 0;
 
 #if SNAP_MOTOR_HOOK_READY
     dbg_hook_err = lens_hook_ensure(1);
@@ -751,6 +715,9 @@ void snap_poll(u32 now, int menu_open)
     } else if (drv_state == SNAP_DRV_SEEKING) {
         if (now - drv_t0 > SNAP_SEEK_MS) {
             drv_state = SNAP_DRV_ERR;
+        } else if (!drv_step_t0 || (now - drv_step_t0) >= 30u) {
+            drv_step_t0 = now ? now : 1u;
+            snap_lens_hook_step();
         }
     }
 }
