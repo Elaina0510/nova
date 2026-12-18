@@ -425,6 +425,7 @@ void snap_lens_hook_after(void) {}
 #else
 #define SNAP_LENS_DISP  0x002676d8u   /* lens dispatcher (literal pool +0x204 -> r4 = 0x0206e264) */
 #define SNAP_LENS_CMD   0x00267672u   /* lens_cmd_send(u32 cmd): enqueues into 0x2604fe lens SPI queue */
+#define SNAP_LENS_ENQ0  0x002604e4u   /* lens_enq0(u32 cmd): enqueues cmd with 0 callbacks, returns 0=ok/1=rej */
 static u32 lens_r4_base = 0;
 
 static int lens_hook_ensure(int on)
@@ -442,10 +443,22 @@ static int lens_hook_ensure(int on)
 static void snap_hw_step_cmd(int delta_steps)
 {
     if (!lens_r4_base) return;
+    u8 f434 = p_peek8(lens_r4_base + 0x434u);
+    u8 f435 = p_peek8(lens_r4_base + 0x435u);
+    dbg_mode_seen = (int)f434 * 100 + (int)f435;
+
+    /* Wake focus motor with cmd 0x1d if sleeping (f434==2 && !(f435&1)) */
+    if (f434 == 2u && !(f435 & 1u)) {
+        int (*enq0)(u32) = (int (*)(u32))(SNAP_LENS_ENQ0 | 1u);
+        p_poke8(lens_r4_base + 0x9c8u, 1u);
+        dbg_hook_err = 10 + enq0(0x1du);
+        dbg_sent++;
+        return;
+    }
+
     u16 spd = p_peek16(lens_r4_base + 0x4b2u);
     if (!spd) spd = 0x0040u;
     dbg_spd = (int)spd;
-    dbg_mode_seen = (int)p_peek8(lens_r4_base + 0x3eeu);
     int mag = delta_steps < 0 ? -delta_steps : delta_steps;
     void (*send_cmd)(u32) = (void (*)(u32))(SNAP_LENS_CMD | 1u);
 
@@ -463,14 +476,16 @@ static void snap_hw_step_cmd(int delta_steps)
         p_poke16(lens_r4_base + 0x9cau, spd);
         send_cmd(0x1fu);
     } else {
-        /* cmd 0x20: drive ([r4+0x3ef]=dir, [r4+0x3e8]=mag, [r4+0x3e6]=mag, [r4+0x9ca]=spd) */
+        /* cmd 0x20: drive ([r4+0x3ef]=dir, [r4+0x3e8]=mag, [r4+0x3e6]=mag, [r4+0x3f0]=0, [r4+0x9ca]=spd) */
         u8 dir = delta_steps > 0 ? 1u : 0u;
         p_poke8(lens_r4_base + 0x3efu, dir);
         p_poke16(lens_r4_base + 0x3e8u, (u16)mag);
         p_poke16(lens_r4_base + 0x3e6u, (u16)mag);
+        p_poke16(lens_r4_base + 0x3f0u, 0u);
         p_poke16(lens_r4_base + 0x9cau, spd);
         send_cmd(0x20u);
     }
+    dbg_hook_err = (p_peek16(lens_r4_base + 0x69au) & 0x200u) ? 1 : -1;
     dbg_sent++;
 }
 
