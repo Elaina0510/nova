@@ -289,7 +289,17 @@ void g9p_tick(u32 now, int menu_open)
 {
     static u32 slow;
     if (!booted) { booted = 1; if (cfg.g9_boot) { ae_apply(); night_apply(); fn_apply(); } }
-    if (now - slow >= 150) { slow = now; if (night_on) g9_night_poll(); }
+    if (now - slow >= 150) {
+        slow = now;
+        if (night_on) g9_night_poll();
+        for (int k = 0; k < 2; k++) if (fn_slot[k] >= 0) {
+            u8 cur = p_peek8(FN_MIRROR + (u32)fn_slot[k]);
+            if (cur != FN_CODE[k] && cur <= 0x67 && !(cur >= 0x62 && cur <= 0x64)) {
+                fn_saved[k] = cur;
+                p_poke8(FN_MIRROR + (u32)fn_slot[k], FN_CODE[k]);
+            }
+        }
+    }
     if (fn_seq != fn_seq_seen) {                             /* report Fn results from the UI task */
         fn_seq_seen = fn_seq;
         if (fn_last_r < 0 ) feat_note(fn_last_r == G9P_ERR_STATE ? "Fn: not possible in this mode" : "Fn: refused", 1500);

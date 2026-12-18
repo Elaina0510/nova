@@ -71,6 +71,8 @@ static u32 drv_t0 = 0;
 static u32 mf_t0 = 0;
 static int applied_on = 0;
 static int applied_slot = -1;
+static volatile int fn_pending_apply = 0;
+static volatile int fn_pending_note = 0;
 
 /* Phase 2: Full Press Snap state (key task + NOVA tick) */
 enum { FP_IDLE = 0, FP_SEEKING, FP_RELEASE, FP_RESTORE };
@@ -385,6 +387,18 @@ int snap_cal_clear_lens(char *msg, int max)
 }
 
 /* ---------------- Focus Mode switch via natmenu (item 0x030) ---------------- */
+static int get_focus_mode(void)
+{
+    if (nm_init() >= 0) {
+        if (nm_fmode_idx < 0) nm_fmode_idx = nm_find(0x030);
+        if (nm_fmode_idx >= 0) {
+            int v = nm_get(nm_fmode_idx);
+            if (v >= ST_FOCUS_MF && v <= ST_FOCUS_AFF) return v;
+        }
+    }
+    return st_focus_mode();
+}
+
 static int set_focus_mode(int mode)
 {
     if (p_recording()) return -1;
@@ -597,9 +611,9 @@ void snap_apply(void)
     if (snap_slot >= SNAP_SLOTS) snap_slot = SNAP_SLOTS - 1;
 
     if (snap_on) {
-        int cur_fm = st_focus_mode();
-        if (!applied_on && cur_fm != ST_FOCUS_MF) {
-            prev_fmode = cur_fm;
+        int cur_fm = get_focus_mode();
+        if (!applied_on) {
+            prev_fmode = (cur_fm >= ST_FOCUS_MF && cur_fm <= ST_FOCUS_AFF) ? cur_fm : -1;
         }
         applied_on = 1;
         applied_slot = snap_slot;
@@ -614,8 +628,9 @@ void snap_apply(void)
     } else {
         if (snap_fullpress) lens_hook_ensure(1);
         drv_state = SNAP_DRV_IDLE;
-        if (applied_on && prev_fmode >= ST_FOCUS_AFS && prev_fmode <= ST_FOCUS_AFF) {
-            set_focus_mode(prev_fmode);
+        if (applied_on) {
+            int restore = (prev_fmode >= ST_FOCUS_AFS && prev_fmode <= ST_FOCUS_AFF) ? prev_fmode : ST_FOCUS_AFS;
+            if (prev_fmode != ST_FOCUS_MF) set_focus_mode(restore);
             prev_fmode = -1;
         }
         applied_on = 0;
@@ -645,10 +660,36 @@ void snap_poll(u32 now, int menu_open)
         cal_save_to_card();
     }
 
+    /* Deferred Fn shortcut apply (runs safely in NOVA task instead of UI task) */
+    if (fn_pending_apply) {
+        int kind = fn_pending_note;
+        fn_pending_apply = 0;
+        fn_pending_note = 0;
+        snap_apply();
+        if (kind) {
+            char note[48];
+            char *p = note, *end = note + sizeof(note);
+            if (kind == 1) {
+                if (snap_on) {
+                    p = append_str(p, end, "Snap ON: ");
+                    p = append_str(p, end, SNAP_DIST_LABELS[snap_slot]);
+                    if (drv_state == SNAP_DRV_UNCAL) p = append_str(p, end, " (uncal)");
+                } else {
+                    p = append_str(p, end, "Snap OFF");
+                }
+            } else {
+                p = append_str(p, end, "Snap: ");
+                p = append_str(p, end, SNAP_DIST_LABELS[snap_slot]);
+                if (drv_state == SNAP_DRV_UNCAL) p = append_str(p, end, " (uncal)");
+            }
+            feat_note(note, 1600);
+        }
+    }
+
     /* Phase 2: Full Press Snap handoff from key task to UI/NOVA task */
     if (fp_want_trigger) {
         fp_want_trigger = 0;
-        prev_fmode = st_focus_mode();
+        prev_fmode = get_focus_mode();
         set_focus_mode(ST_FOCUS_MF);
         drv_state = SNAP_DRV_WAIT_MF;
         mf_t0 = now;
@@ -671,7 +712,7 @@ void snap_poll(u32 now, int menu_open)
     }
 
     if (drv_state == SNAP_DRV_WAIT_MF) {
-        if (st_focus_mode() == ST_FOCUS_MF) {
+        if (get_focus_mode() == ST_FOCUS_MF || st_focus_mode() == ST_FOCUS_MF) {
             start_seek_current_slot();
         } else if (now - mf_t0 > SNAP_MF_WAIT_MS) {
             drv_state = SNAP_DRV_ERR;
@@ -690,17 +731,8 @@ int snap_fn_toggle(void)
 {
     if (p_recording()) return -2;
     snap_on = !snap_on;
-    snap_apply();
-    char note[48];
-    char *p = note, *end = note + sizeof(note);
-    if (snap_on) {
-        p = append_str(p, end, "Snap ON: ");
-        p = append_str(p, end, SNAP_DIST_LABELS[snap_slot]);
-        if (drv_state == SNAP_DRV_UNCAL) p = append_str(p, end, " (uncal)");
-    } else {
-        p = append_str(p, end, "Snap OFF");
-    }
-    feat_note(note, 1800);
+    fn_pending_apply = 1;
+    fn_pending_note = 1;
     return 1;
 }
 
@@ -712,13 +744,8 @@ int snap_fn_next(void)
     } else {
         snap_slot = (snap_slot + 1) % SNAP_SLOTS;
     }
-    snap_apply();
-    char note[48];
-    char *p = note, *end = note + sizeof(note);
-    p = append_str(p, end, "Snap: ");
-    p = append_str(p, end, SNAP_DIST_LABELS[snap_slot]);
-    if (drv_state == SNAP_DRV_UNCAL) p = append_str(p, end, " (uncal)");
-    feat_note(note, 1600);
+    fn_pending_apply = 1;
+    fn_pending_note = 2;
     return 1;
 }
 

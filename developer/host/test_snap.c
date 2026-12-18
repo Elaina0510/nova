@@ -73,6 +73,7 @@ static inline int st_fw_plain_liveview(void) { return m_plain_lv; }
 /* Mock natmenu.h */
 static inline int nm_init(void) { return 0; }
 static inline int nm_find(u16 key) { return key == 0x030 ? 28 : -1; }
+static inline int nm_get(int item) { return item == 28 ? m_focus_mode : -1; }
 static inline int nm_set(int item, u16 val) {
     if (item != 28) return -1;
     m_nm_set_calls++;
@@ -175,10 +176,16 @@ int main(void)
     CHECK(m_focus_mode == ST_FOCUS_AFS, "disabling Snap restores AFS");
     CHECK(snap_hud_text(hud) == 0, "HUD hidden when off");
 
-    /* 4. Fn shortcuts */
-    CHECK(snap_fn_toggle() == 1 && snap_on == 1, "Fn toggle turns ON");
+    /* 4. Fn shortcuts (deferred to NOVA task via snap_poll) */
+    m_focus_mode = ST_FOCUS_AFS;
+    CHECK(snap_fn_toggle() == 1 && snap_on == 1, "Fn toggle flags ON");
+    snap_poll(m_ticks + 10, 0);
+    CHECK(m_focus_mode == ST_FOCUS_MF, "Fn toggle applies MF in NOVA task");
     CHECK(snap_fn_next() == 1 && snap_slot == 3, "Fn next advances slot 2 -> 3");
-    CHECK(snap_fn_toggle() == 1 && snap_on == 0, "Fn toggle turns OFF");
+    snap_poll(m_ticks + 20, 0);
+    CHECK(snap_fn_toggle() == 1 && snap_on == 0, "Fn toggle flags OFF");
+    snap_poll(m_ticks + 30, 0);
+    CHECK(m_focus_mode == ST_FOCUS_AFS, "Fn toggle OFF restores AFS in NOVA task");
 
     /* 5. Stall protection */
     m_motor_stalled = 1;
