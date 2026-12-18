@@ -46,6 +46,13 @@ int snap_on = 0;
 int snap_slot = 2;       /* default 2.0m */
 int snap_hud = 1;
 int snap_fullpress = 0;  /* Phase 2: off by default */
+static int snap_cmd = 1; /* 0=0x22, 1=0x1f+, 2=0x1f-, 3=0x20 */
+static const char *const SNAP_CMD_LABELS[4] = { "cmd 0x22", "cmd 0x1f+", "cmd 0x1f-", "cmd 0x20" };
+static volatile u32 dbg_hooks = 0;
+static volatile u32 dbg_sent = 0;
+static volatile int dbg_mode_seen = -1;
+static volatile int dbg_spd = 0;
+static volatile int dbg_hook_err = 0;
 
 typedef struct {
     char name[SNAP_NAME_MAX];
@@ -465,21 +472,43 @@ static int lens_hook_ensure(int on)
 static void snap_hw_step_cmd(int delta_steps)
 {
     if (!lens_hooked || !lens_ip_base || !lens_r8_base || !lens_r4_base) return;
+    u8 cur_m = p_peek8(lens_ip_base + 0x6cdu);
+    dbg_mode_seen = (int)cur_m;
     /* Yield if firmware or user focus ring is already driving the lens this frame */
-    if (p_peek8(lens_ip_base + 0x6cdu) != 0) return;
-    /* Populate Case 3 (cmd 0x22 relative step) fields verified from 0x2677bc / 0x14e898 */
+    if (cur_m != 0) return;
     u16 spd = p_peek16(lens_r4_base + 0x4b2u);
-    p_poke16(lens_r8_base + 0x0au, spd);
-    p_poke16(lens_r8_base + 0x0cu, (u16)(i16)drv_target);
-    p_poke16(lens_r8_base + 0x0eu, (u16)(i16)delta_steps);
-    p_poke8(lens_ip_base + 0x6cdu, 3u);
-    lens_mode_injected = 1;
+    if (!spd) spd = 0x0040u;
+    dbg_spd = (int)spd;
+    int mag = delta_steps < 0 ? -delta_steps : delta_steps;
+    if (snap_cmd == 0) {
+        /* Case 3: cmd 0x22 relative step */
+        p_poke16(lens_r8_base + 0x0au, spd);
+        p_poke16(lens_r8_base + 0x0cu, (u16)(i16)drv_target);
+        p_poke16(lens_r8_base + 0x0eu, (u16)(i16)delta_steps);
+        p_poke8(lens_ip_base + 0x6cdu, 3u);
+        lens_mode_injected = 3;
+    } else if (snap_cmd == 1 || snap_cmd == 2) {
+        /* Case 1: cmd 0x1f directional step ([ip+0]=dir, [ip+0x6d8]=steps) */
+        u8 dir = (snap_cmd == 1) ? (delta_steps > 0 ? 1u : 0u) : (delta_steps > 0 ? 0u : 1u);
+        p_poke8(lens_ip_base + 0x00u, dir);
+        p_poke16(lens_ip_base + 0x6d8u, (u16)mag);
+        p_poke8(lens_ip_base + 0x6cdu, 1u);
+        lens_mode_injected = 1;
+    } else {
+        /* Case 2: cmd 0x20 drive ([ip+0]=dir, [ip+0x6d8]=steps) */
+        u8 dir = delta_steps > 0 ? 1u : 0u;
+        p_poke8(lens_ip_base + 0x00u, dir);
+        p_poke16(lens_ip_base + 0x6d8u, (u16)mag);
+        p_poke8(lens_ip_base + 0x6cdu, 2u);
+        lens_mode_injected = 2;
+    }
+    dbg_sent++;
 }
 
 void snap_lens_hook_after(void)
 {
     if (lens_mode_injected && lens_ip_base) {
-        if (p_peek8(lens_ip_base + 0x6cdu) == 3u) p_poke8(lens_ip_base + 0x6cdu, 0u);
+        if (p_peek8(lens_ip_base + 0x6cdu) == (u8)lens_mode_injected) p_poke8(lens_ip_base + 0x6cdu, 0u);
         lens_mode_injected = 0;
     }
 }
@@ -492,6 +521,7 @@ void snap_lens_hook_after(void) {}
 void snap_lens_hook_step(void)
 {
 #if SNAP_MOTOR_HOOK_READY
+    dbg_hooks++;
     if (drv_state != SNAP_DRV_SEEKING) return;
     if (p_recording() || st_focus_mode() != ST_FOCUS_MF) {
         drv_state = SNAP_DRV_IDLE;
@@ -538,7 +568,8 @@ static void start_seek_current_slot(void)
     drv_t0 = p_ticks();
 
 #if SNAP_MOTOR_HOOK_READY
-    if (lens_hook_ensure(1) < 0) { drv_state = SNAP_DRV_ERR; return; }
+    dbg_hook_err = lens_hook_ensure(1);
+    if (dbg_hook_err < 0) { drv_state = SNAP_DRV_ERR; return; }
     drv_state = SNAP_DRV_SEEKING;
 #else
     drv_state = SNAP_DRV_NOHOOK;
@@ -952,11 +983,26 @@ static const char *inf_dof(const item *it)
     return b;
 }
 
+static const char *inf_diag(const item *it)
+{
+    (void)it;
+    static char b[48];
+    char *p = b, *end = b + sizeof(b);
+    p = append_str(p, end, "s"); p = append_int(p, end, (int)drv_state);
+    p = append_str(p, end, " h"); p = append_int(p, end, (int)(dbg_hooks & 0x7fffu));
+    p = append_str(p, end, " m"); p = append_int(p, end, dbg_mode_seen);
+    p = append_str(p, end, " c"); p = append_int(p, end, (int)(dbg_sent & 0x7fffu));
+    p = append_str(p, end, " e"); p = append_int(p, end, dbg_hook_err);
+    return b;
+}
+
 static const item it_snap[] = {
     {"Snap focus", IT_TOGGLE, FL_EXP, IC_BOLT, &snap_on, 0,0, 0,0,0,0, snap_changed, 0, "GR-style zone focus: switches to MF and drives lens to the calibrated preset distance", 0},
     {"Snap distance", IT_CHOICE, FL_EXP, IC_STRAIGHTEN, &snap_slot, SNAP_DIST_LABELS, SNAP_SLOTS, 0,0,0,0, snap_changed, 0, "Target preset distance (assign Snap focus next to an Fn button for quick cycling)", 0},
     {"Show in live view HUD", IT_TOGGLE, 0, IC_VISIBILITY, &snap_hud, 0,0, 0,0,0,0, 0, 0, "Shows Snap distance and calculated depth-of-field range in the live-view status chip", 0},
     {"Full press snap (AFS)", IT_TOGGLE, FL_EXP, IC_SPEED, &snap_fullpress, 0,0, 0,0,0,0, snap_changed, 0, "Fast full-press in AFS bypasses AF and fires at the Snap distance (active once motor hook is enabled)", 0},
+    {"Motor drive cmd", IT_CHOICE, FL_EXP, IC_SPEED, &snap_cmd, SNAP_CMD_LABELS, 4, 0,0,0,0, snap_changed, 0, "Test lens motor command protocol (0x1f+ default, 0x1f- inverted, 0x22, 0x20)", 0},
+    {"Motor diag", IT_INFO, FL_LIVE, IC_INFO, 0, 0,0, 0,0,0,0, 0, 0, "s=drv_state h=hook_hits m=ip+6cd c=cmds_sent e=hook_err", inf_diag},
     {"Calibration", IT_HEADER, 0, -1, 0,0,0, 0,0,0,0, 0, 0, 0, 0},
     {"Focus position", IT_INFO, FL_LIVE, IC_LENS, 0, 0,0, 0,0,0,0, 0, 0, "Current lens stepper position vs calibrated target for the selected distance slot", inf_lens},
     {"DOF / hyperfocal", IT_INFO, FL_LIVE, IC_INFO, 0, 0,0, 0,0,0,0, 0, 0, "Estimated M4/3 sharp range (CoC 0.015 mm) at current aperture and focal length", inf_dof},

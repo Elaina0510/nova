@@ -171,7 +171,7 @@ static int fn_apply(void)
     else st(fn_on_any ? "NOVA Fn active (until power-off; camera Fn settings unchanged)" : "NOVA Fn: no button assigned", 0);
     return r;
 }
-static void fn_changed(const item *it) { (void)it; fn_apply(); menu_toast(status, 1800); }
+static void fn_changed(const item *it) { (void)it; fn_apply(); if (fn_on_any) cfg.g9_boot = 1; menu_toast(status, 1800); }
 const char *g9p_inf_fn(const item *it)
 {
     (void)it; static char b[40]; b[0] = 0;
@@ -292,6 +292,7 @@ void g9p_tick(u32 now, int menu_open)
     if (now - slow >= 150) {
         slow = now;
         if (night_on) g9_night_poll();
+        if (cfg.g9_boot && !fn_on_any && ((*FN_BTN_V[0] && *FN_FN_V[0]) || (*FN_BTN_V[1] && *FN_FN_V[1]))) fn_apply();
         for (int k = 0; k < 2; k++) if (fn_slot[k] >= 0) {
             u8 cur = p_peek8(FN_MIRROR + (u32)fn_slot[k]);
             if (cur != FN_CODE[k] && cur <= 0x67 && !(cur >= 0x62 && cur <= 0x64)) {
