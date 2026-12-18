@@ -11,7 +11,8 @@
 #include "usbcam.h"
 #include "can.h"
 #include "fwid.h"                                  /* port13: firmware identity (v1.2 / v1.3 builds) */
-#include "g9ports.h"   /* G9P */
+#include "g9ports.h"
+#include "snap.h"   /* G9P */
 #include "s9menu.h"                                 /* S9: */
 #include "boot.h"
 #include "i18n.h"
@@ -234,6 +235,7 @@ void key_after(u32 *ks)
      * the return to the S9 menu (the S.open path never counted it down) and was injected into the NEXT firmware screen
      * ~100-160 ms after it opened, confirming it (map/natmenu-fix.md §8). */
     if (s9_native_active()) { hold_scans = 0; combo_fired = 0; replay_scans = 0; if (inject_mask) { ks[0] |= inject_mask; ks[1] |= inject_mask; } prev_raw = raw; return; }
+    snap_key_filter(ks); raw = ks[0];
     /* S9: with the S9 menu on, a press of MENU on the recording screen (app 1; playback app id not mapped yet) opens NOVA's S9 menu instead of the
      * camera's (the firmware never sees the press); not during a hand-over to a firmware screen (MENU/SET is its SET) */
     /* build 3: when the open combo is "Hold MENU", MENU is decided on release instead: short = S9 menu, held = NOVA's own

@@ -3,7 +3,8 @@
 #include "menu.h"
 #include "feat.h"
 #include "lutgroups.h"
-#include "g9menu.h"   /* G9P */
+#include "g9menu.h"
+#include "snap.h"   /* G9P */
 #include "i18n.h"
 #define N(a) (int)(sizeof(a) / sizeof(a[0]))
 #ifndef NOVA_VERSION
@@ -383,6 +384,7 @@ static const item it_expo[] = {
  G9P_EXPO_ITEMS,   /* G9P */
 };
 static const item it_focus[] = {
+ {"Snap focus", IT_SUB, FL_EXP, IC_BOLT, 0, 0,0, 0,0,0,0, 0, &pg_snap, "Ricoh GR-style preset distance focus with per-lens calibration and live DOF", snap_inf_summary},
  G9P_FOCUS_ITEMS,   /* G9P */
 };
 static void camui_changed(const item *it) { (void)it; feat_apply_camui(); menu_toast(feat_status(), 2000); }

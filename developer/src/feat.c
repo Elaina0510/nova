@@ -10,7 +10,8 @@
 #include "monograin.h"
 #include "g9grain.h"                                                  /* G9G */
 #include "lutgroups.h"
-#include "g9menu.h"   /* G9P */
+#include "g9menu.h"
+#include "snap.h"   /* G9P */
 #include "boot.h"
 #include "i18n.h"
 config cfg;
@@ -1216,6 +1217,7 @@ int feat_chip_text(char *b)
     if (note_until && (int)(now - note_until) < 0) { s_cat(b, note_txt); return 3; }
     note_until = 0;
     if (livend_hud_text(b)) return 1;
+    if (snap_hud_text(b)) return 1;
     if (cfg.hud && cfg.sscan) { feat_sscan_text(b); if (cfg.look) { s_cat(b, "  ·  "); s_cat(b, look_get(cfg.look)->name); } return 1; }   /* Synchro Scan first: the camera shows the standard Tv */
     if (cfg.hud && (cfg.look || (cfg.lut > 0 && cfg.lut <= n_luts) || tone_active() || cfg.rec_limit_off)) {
         s_cat(b, cfg.look ? look_get(cfg.look)->name : (tone_active() ? "Tone" : "")); if (cfg.look && tone_active()) s_cat(b, tr(" +tone"));
@@ -1311,7 +1313,7 @@ void feat_screenshot(void)
 extern int og_uv; void og_uv_changed(void);
 /* settings that are not fields of cfg: {key, variable, min, max, default} */
 #define EXTRA_ITEMS(X) X(touch_ctl, menu_touch_on, 0, 1, 1) X(og_uv, og_uv, 0, 1, 0) X(webcam_hud, ucam_hud_on, 0, 1, 0) \
-    X(film_wb, film_wb_on, 0, 1, 1) X(wb_ab, wb_shift_ab, -12, 12, 0) X(wb_gm, wb_shift_gm, -12, 12, 0) X(live_nd, live_nd, 0, 5, 0) X(live_nd_auto, live_nd_auto, 0, 1, 0) \
+    X(film_wb, film_wb_on, 0, 1, 1) X(wb_ab, wb_shift_ab, -12, 12, 0) X(wb_gm, wb_shift_gm, -12, 12, 0) X(live_nd, live_nd, 0, 5, 0) X(live_nd_auto, live_nd_auto, 0, 1, 0) X(snap_on, snap_on, 0, 1, 0) X(snap_slot, snap_slot, 0, 5, 2) X(snap_hud, snap_hud, 0, 1, 1) X(snap_fullpress, snap_fullpress, 0, 1, 0) \
     X(cm_l0, cm_l[0], -50, 50, 0) X(cm_l1, cm_l[1], -50, 50, 0) X(cm_l2, cm_l[2], -50, 50, 0) X(cm_l3, cm_l[3], -50, 50, 0) \
     X(cm_l4, cm_l[4], -50, 50, 0) X(cm_l5, cm_l[5], -50, 50, 0) X(cm_l6, cm_l[6], -50, 50, 0) X(cm_l7, cm_l[7], -50, 50, 0) \
     X(still_border, still_border, 0, 6, 0) X(still_date, still_date, 0, 3, 0) X(still_date_style, still_date_style, 0, 2, 0) \
@@ -1507,7 +1509,7 @@ void feat_reset_all(void)
     p_file_remove(CFG_PATH); p_file_remove(NEW_PATH);
     feat_defaults(); s9_cfg_defaults();
     feat_apply_look(); feat_apply_rec_limit(); feat_apply_video(); feat_apply_sscan(); feat_apply_ecm(); feat_apply_livend(); feat_apply_assist(); feat_apply_native(); feat_apply_camui();
-    feat_grain_changed(); og_uv_changed();
+    feat_grain_changed(); og_uv_changed(); snap_remove();
     as_seen = as_written = fnv(nova_scratch, cfg_serialize(nova_scratch)); as_force = 0;
     set_status("NOVA settings reset; NOVA.CFG removed");
 }
@@ -1532,6 +1534,7 @@ void feat_boot_apply(void)
     if (cfg.alc_off) feat_apply_assist();
     if (cfg.ecm) feat_apply_ecm();
     if (live_nd) livend_set(live_nd, live_nd_auto);
+    if (snap_on) snap_apply();
     if (cfg.cam_accent) feat_apply_camui();
     cfg.br4k = 0;                                                      /* 1.0: 4K bitrate (experimental) is never re-applied at start: Camera */
     int w_og = cfg.open_gate, w_c24 = cfg.c24, w_vq = cfg.vq, w_ss = cfg.sscan; boot_note[0] = 0;
@@ -1549,7 +1552,7 @@ void feat_boot_apply(void)
       if (n) { s_cat(p, tr(": not restored (camera not set for it)")); feat_note(boot_note, 5000); } }
     if (cfg_load_result < 0) feat_note(tr("NOVA.CFG damaged: defaults used"), 4000);
 }
-void feat_init(void) { feat_defaults(); luts_scan(); user_looks_scan(); feat_load(); i18n_init(); ucam_init(); }
+void feat_init(void) { feat_defaults(); luts_scan(); user_looks_scan(); feat_load(); i18n_init(); ucam_init(); snap_init(); }
 /* b26: menu freezes on the camera (b25). Longest time each step of NOVA's loop took, with the menu open / closed, for USB
  * reads: nova_step_max[id] (ms), nova_step_open[id] = same while a menu was open. ids: 0 render (fw.c), 1 NOVA.CFG
  * autosave, 2 camera-settings auto-save, 3 .cube conversion, 4 card LUT rescan, 5 24p fixer, 6 webcam poll (fw.c),
@@ -1560,6 +1563,7 @@ void feat_tick(u32 now, int open)
 {
     g9p_tick(now, open);   /* G9P */
     livend_poll(now, open);
+    snap_poll(now, open);
     /* b28: a film loaded or unloaded from the menu is applied HERE, after the menu let go of the screen; running the
      * apply inside the key handler killed the menu and the key hook on the GX85. */
     { extern int menu_compact(void); if (look_pending && (!open || menu_compact())) { look_pending = 0; feat_apply_look(); } }

@@ -38,6 +38,8 @@ enum g9_fnx_id {
     G9FN_VIDEO_REC = 48,        /* G9 0xab: pulse the movie button (start / stop) */
     G9FN_REC_PLAY,              /* 49: G9 0x2d: pulse the playback button (rec <-> playback) */
     G9FN_OP_LOCK,               /* 50: G9 0x3b: toggle Operation Lock (cursor keys / dials / DISP, see cfg.lock_mask) */
+    G9FN_SNAP_TOGGLE,           /* 51: NOVA Snap Focus toggle (ON/OFF) */
+    G9FN_SNAP_NEXT,             /* 52: NOVA Snap Focus cycle distance slot */
     G9FN_EXTRA_END
 };
 

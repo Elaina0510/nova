@@ -30,7 +30,7 @@ typedef struct {
 /* G9P: {name, min, max} of the G9 port settings, saved / loaded with CFG_ITEMS (feat.c) */
 #define G9P_CFG_ITEMS(X) X(g9_minss,0,43) X(g9_minss_flash,0,1) X(g9_isolo,0,16) X(g9_isohi,0,22) X(g9_isohiv,0,22) X(g9_eo_multi,-6,6) X(g9_eo_centre,-6,6) X(g9_eo_spot,-6,6) \
     X(g9_night_lcd,0,1) X(g9_night_lcdlv,1,5) X(g9_night_evf,0,1) X(g9_night_evflv,1,5) X(g9_night_luma,0,1) X(g9_af_mag,0,3) X(g9_af_hold,0,1) X(g9_af_disp,0,2) X(g9_af_force,0,1) \
-    X(g9_fna_btn,0,9) X(g9_fna_fn,0,27) X(g9_fnb_btn,0,9) X(g9_fnb_fn,0,27) X(g9_lock_cursor,0,1) X(g9_lock_dial,0,1) X(g9_lock_disp,0,1) X(g9_rec_wb,0,1) \
+    X(g9_fna_btn,0,9) X(g9_fna_fn,0,29) X(g9_fnb_btn,0,9) X(g9_fnb_fn,0,29) X(g9_lock_cursor,0,1) X(g9_lock_dial,0,1) X(g9_lock_disp,0,1) X(g9_rec_wb,0,1) \
     X(g9_cs_slot,1,10) X(g9_cs_cslots,0,1) X(g9_boot,0,1) X(g9_cs_auto,0,1)
 extern config cfg;
 extern int film_wb_on, wb_shift_ab, wb_shift_gm;   /* per-film characteristic WB shift + user A/B & G/M fine-tune */

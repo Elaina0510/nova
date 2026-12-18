@@ -3,6 +3,8 @@
 #include "g9ports.h"
 
 extern int g9_night_toggle(void);                 /* feature 3 (g9_night.c) */
+extern int snap_fn_toggle(void);
+extern int snap_fn_next(void);
 
 #define S2             0x01f5d0c8u
 #define S_BASE         0x01f600c8u
@@ -105,6 +107,8 @@ int g9_fnx_run(int id, int pressed)
     case G9FN_VIDEO_REC: return pulse(K_MOVIE);
     case G9FN_REC_PLAY:  return pulse(K_PLAY);
     case G9FN_OP_LOCK:   oplock = !oplock; return 1;
+    case G9FN_SNAP_TOGGLE: return snap_fn_toggle();
+    case G9FN_SNAP_NEXT:   return snap_fn_next();
     default: return G9P_ERR_ARG;
     }
 }

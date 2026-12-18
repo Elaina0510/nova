@@ -37,7 +37,7 @@ static const char *const FN_FUNC[] = {"None", "AF point scope", "Night mode",
     "WB: AWB", "WB: Daylight", "WB: Cloudy", "WB: Shade", "WB: Incandescent", "WB: Flash", "WB: White set 1", "WB: White set 2", "WB: White set 3", "WB: White set 4", "WB: Colour temp.",
     "Style: Standard", "Style: Vivid", "Style: Natural", "Style: Monochrome", "Style: L.Monochrome", "Style: Scenery", "Style: Portrait", "Style: Custom", "Style: Cinelike D", "Style: Cinelike V",
     "Video record", "Rec / playback switch", "Operation lock",
-    "Open NOVA"};                                           /* slim: replaces the separate "Fn button for NOVA" (Interface); the Rating 1..5 entries (cut) are gone */
+    "Open NOVA", "Snap focus toggle", "Snap focus next"};
 #define FN_N N(FN_FUNC)
 int g9p_fn_id(int i)
 {
@@ -46,7 +46,9 @@ int g9p_fn_id(int i)
     if (i <= 13) return G9FN_WB_AWB + (i - 3);
     if (i <= 23) return G9FN_PS_STANDARD + (i - 14);
     if (i <= 26) return G9FN_VIDEO_REC + (i - 24);
-    return G9P_FN_OPEN_NOVA;                                /* 27: handled here, not by g9_fn_run */
+    if (i == 27) return G9P_FN_OPEN_NOVA;                   /* 27: handled here, not by g9_fn_run */
+    if (i == 28) return G9FN_SNAP_TOGGLE;
+    return G9FN_SNAP_NEXT;
 }
 
 /* ------------------------------------------------------------------ state */
