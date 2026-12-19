@@ -287,15 +287,17 @@ u32 p_ip_calls(void) { return nova_ip_calls; }
 int p_arena_free(void) { return p_peek32(0x03c5b1f4) == 0x18 && !st_recording(); }      /* current memory mode (what memmode_get 0x2b6fca returns) == live view in recording mode */
 /* ---- native UI integration (native.c): calls in the UI task, Cinelike in the camera's own menu, an Fn button for NOVA ---- */
 int p_ui_call(u32 fn, u32 a0, u32 a1, u32 a2, u32 a3) { if (ui_hook_enable() < 0) return -1; return ui_call(fn, a0, a1, a2, a3); }
-/* Reset firmware auto-sleep / LCD power-save timers on NOVA input (v1.3 UI loop 0x000a35e4 -> 0x00345c60 is bypassed while S.open). */
+/* Reset the firmware's auto-sleep / LCD power-save timers on NOVA input: the UI loop's own call (0x000a35e4 -> 0x00345b80)
+ * is bypassed while S.open. Firmware 1.2 addresses and bytes, like the rest of the tree (mkv13 rewrites them for 1.3).
+ * Still built for 1.3 only: that is the only firmware it was tried on. */
 static void p_psave_poke(u32 now)
 {
 #if NOVA_FW == 13
     static u32 psave_t;
     static int psave_t_ok;
     if (psave_t_ok && (u32)(now - psave_t) < 500u) return;
-    if (p_peek32(0x000a35e4u) != 0xfb3cf2a2u || p_peek16(0x00345c60u) != 0xb570u) return;
-    if (p_ui_call(0x00345c60u | 1u, 0, 0, 0, 0) > 0) { psave_t = now; psave_t_ok = 1; }
+    if (p_peek32(0x000a35e4u) != 0xfaccf2a2u || p_peek32(0x00345b80u) != 0x4e8ab570u) return;   /* bl 0x345b80 | push {r4-r6,lr}; ldr r6, [pc, #0x228] */
+    if (p_ui_call(0x00345b80u | 1u, 0, 0, 0, 0) > 0) { psave_t = now; psave_t_ok = 1; }
 #else
     (void)now;
 #endif
