@@ -1159,7 +1159,7 @@ void feat_screenshot(void)
     X(cm_s0,-100,100) X(cm_s1,-100,100) X(cm_s2,-100,100) X(cm_s3,-100,100) X(cm_s4,-100,100) X(cm_s5,-100,100) X(cm_s6,-100,100) X(cm_s7,-100,100) \
     X(film_var,0,4) X(grain,0,4) X(grain_type,0,1) X(lmonod,0,1) X(sscan_hz,2400,100000) X(cm_h0,-24,24) X(cm_h1,-24,24) X(cm_h2,-24,24) X(cm_h3,-24,24) X(cm_h4,-24,24) X(cm_h5,-24,24) X(cm_h6,-24,24) X(cm_h7,-24,24) \
     X(lut,0,MAXLUT) X(live,0,1) X(texture,0,3) X(cinelike,0,1) X(alc_off,0,1) X(ecm,0,1) X(cam_accent,0,5) \
-    X(vq,0,8) X(br4k,0,3) X(open_gate,0,1) X(c24,0,3) X(sscan,0,1) X(lang,0,NOVA_LANG_MAX)
+    X(vq,0,8) X(br4k,0,3) X(open_gate,0,2) X(c24,0,3) X(sscan,0,1) X(lang,0,NOVA_LANG_MAX)
 extern int og_uv; void og_uv_changed(void);
 /* settings that are not fields of cfg: {key, variable, min, max, default} */
 #define EXTRA_ITEMS(X) X(touch_ctl, menu_touch_on, 0, 1, 1) X(og_uv, og_uv, 0, 1, 0) X(webcam_hud, ucam_hud_on, 0, 1, 0) \
@@ -1421,6 +1421,7 @@ void feat_tick(u32 now, int open)
             } else if (og_is24() && !pre_ok) {
                 og_set(0); og_suspended = 1; og_resume_cnt = 0;
                 if (og_video_ok()) { og_refresh(0); set_status(og_aspect_want() == 0x300u ? "Open gate paused (needs MP4 4K 24p & 16:9)" : "Open gate paused (needs MP4 4K 24p & 4:3)"); menu_toast(feat_status(), 2000); }
+                else { set_status("Open gate paused (Creative Video dial only)"); menu_toast(feat_status(), 2000); }
             } else if (!og_is24() && og_suspended) {
                 if (og_video_ok() && pre_ok) {
                     if (++og_resume_cnt >= 2) {
