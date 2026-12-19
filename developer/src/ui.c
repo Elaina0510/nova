@@ -162,6 +162,7 @@ int ui_wrap(const font *f, const char *s, int x, int y, int w, int lh, u32 c, in
 {
     char line[96]; int n = 0, lines = 0;
     if (!s) return 0;
+    { int r0, r1; if (g_rows(&r0, &r1) && (y + maxlines * lh < r0 || y - lh > r1)) return 0; }   /* b30: whole block outside this band */
     s = tr(s);                                                          /* phase 4: wrap the translation, not the English */
     while (*s && lines < maxlines) {
         const char *e = s; while (*e && *e != ' ') e++;

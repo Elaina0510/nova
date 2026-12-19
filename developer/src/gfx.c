@@ -118,6 +118,22 @@ static int find(const font *f, unsigned cp)
     return -1;
 }
 static int qmark(const font *f) { for (int i = 0; i < f->n; i++) if (f->cp[i] == '?') return i; return 0; }
+static int fallback_gi(const font *f, unsigned cp)
+{
+    unsigned alt = 0;
+    switch (cp) {
+    case 0x00d7: alt = 'x'; break;
+    case 0x00b1: alt = '+'; break;
+    case 0x2039: alt = '<'; break;
+    case 0x203a: alt = '>'; break;
+    case 0x00b7: alt = '.'; break;
+    case 0x201c: case 0x201d: alt = '"'; break;
+    case 0x2026: alt = '.'; break;
+    default: break;
+    }
+    if (alt) { int gi = find(f, alt); if (gi >= 0) return gi; }
+    return qmark(f);
+}
 static const comp *comp_of(const font *f, unsigned cp)
 {
     int lo = 0, hi = f->ncomp;
@@ -127,9 +143,9 @@ static const comp *comp_of(const font *f, unsigned cp)
 static unsigned next_cp(const char **s)
 {
     const u8 *p = (const u8 *)*s; unsigned c = *p++;
-    if (c >= 0xf0) { c = ((c & 7) << 18) | ((p[0] & 63) << 12) | ((p[1] & 63) << 6) | (p[2] & 63); p += 3; }
-    else if (c >= 0xe0) { c = ((c & 15) << 12) | ((p[0] & 63) << 6) | (p[1] & 63); p += 2; }
-    else if (c >= 0xc0) { c = ((c & 31) << 6) | (p[0] & 63); p += 1; }
+    if (c >= 0xf0 && p[0] && p[1] && p[2]) { c = ((c & 7) << 18) | ((p[0] & 63) << 12) | ((p[1] & 63) << 6) | (p[2] & 63); p += 3; }
+    else if (c >= 0xe0 && p[0] && p[1]) { c = ((c & 15) << 12) | ((p[0] & 63) << 6) | (p[1] & 63); p += 2; }
+    else if (c >= 0xc0 && p[0]) { c = ((c & 31) << 6) | (p[0] & 63); p += 1; }
     *s = (const char *)p; return c;
 }
 static int kern_of(const font *f, int a, int b)
@@ -138,9 +154,39 @@ static int kern_of(const font *f, int a, int b)
     for (int i = f->ks[a]; i < f->ks[a + 1]; i++) if (f->kp[i].b == b) return f->kp[i].k;
     return 0;
 }
+/* cn/ can pack Chinese glyphs as one bit a pixel instead of the 4-bit RLE the asset fonts use, which is what lets the
+ * glyph cache hold twice as many. cn_bits_blob() is weak: absent from a build without the add-on, and it answers
+ * whether a blob handed to glyph_draw is such a payload. Nothing else in the renderer changes. */
+extern int cn_bits_blob(const u8 *p) __attribute__((weak));
+#ifdef CN_HOST
+u32 gfx_bits_calls, gfx_bits_ink;               /* host diagnostics: one-bit glyphs drawn and ink pixels */
+#endif
+
+static void bits_draw(const glyph *g, const u8 *p, int x, int ytop, u32 c)
+{
+    int gx = x + g->bx, gy = ytop + g->by, w = g->w, h = g->h, bpr = (w + 7) >> 3;
+    int full = gx >= cx0 && gx + w <= cx1;
+    for (int row = 0; row < h; row++) {
+        int yy = gy + row;
+        if (yy < cy0 || yy >= cy1) continue;
+        const u8 *rp = p + (u32)row * bpr;
+        u32 *d = ROW(yy);
+        for (int col = 0; col < w; col++)
+            if ((rp[col >> 3] >> (7 - (col & 7))) & 1) {
+                int xx = gx + col;
+                if (full || (xx >= cx0 && xx < cx1)) {
+                    blend(d + xx, c, 255);
+#ifdef CN_HOST
+                    gfx_bits_ink++;
+#endif
+                }
+            }
+    }
+}
 static void glyph_draw(const glyph *g, const u8 *blob, int x, int ytop, u32 c)
 {
     if (!g->w || ytop + g->by >= cy1 || ytop + g->by + g->h <= cy0 || x + g->bx >= cx1 || x + g->bx + g->w <= cx0) return;
+    if (cn_bits_blob && cn_bits_blob(blob + g->off)) { bits_draw(g, blob + g->off, x, ytop, c); return; }
     const u8 *p = blob + g->off; int gx = x + g->bx, gy = ytop + g->by, col = 0, row = 0, w = g->w, h = g->h;
     int full = gx >= cx0 && gx + w <= cx1;
     while (row < h) {
@@ -160,10 +206,14 @@ static int text16(const font *f, int x, int ytop, const char *s, u32 c, int trac
     if (draw && (ytop >= cy1 + 6 || ytop + f->height + 4 <= cy0)) draw = 0;      /* line outside this band: only measure (marks may rise ~6 px) */
     while (*s) {
         unsigned cp = next_cp(&s); const u8 *blob = asset_blob; const glyph *g, *mk = 0; glyph mg; int gi = find(f, cp);
+        if (!draw) { int a = i18n_adv16(f, cp);                       /* b34: measuring must not read the card -- a
+                                                                       * line is measured in every band it is not drawn
+                                                                       * in, and each miss was two SD commands */
+            if (a) { pen += a + track; prev = -1; any = 1; continue; } }
         if (gi < 0) {
             const comp *cm = f->ncomp ? comp_of(f, cp) : 0;
             if (cm) { gi = cm->base; mg = f->cmark[cm->mark]; mg.bx = cm->bx; mg.by = cm->by; mk = &mg; }
-            else { const glyph *eg = i18n_glyph(f, cp, &blob); if (!eg) { gi = qmark(f); blob = asset_blob; } else { g = eg; goto have; } }
+            else { const glyph *eg = i18n_glyph(f, cp, &blob); if (!eg) { gi = fallback_gi(f, cp); blob = asset_blob; } else { g = eg; goto have; } }
         }
         g = &f->g[gi];
     have:
@@ -175,20 +225,24 @@ static int text16(const font *f, int x, int ytop, const char *s, u32 c, int trac
     return (pen - x * 16 + 8) >> 4;
 }
 static int raw_w(const font *f, const char *s, int track) { return text16(f, 0, 0, s, 0, track, 0); }
+/* b30: a page is drawn once per band, so a text line that lies outside the current band must cost nothing - not even the
+ * character walk and the width measurement (that is what a whole page being measured ten times per frame costs). Only the
+ * drawing entry points return early; the measuring ones (g_text_w / g_textb_w) must keep working. */
+static inline int away(int ytop, const font *f) { return ytop >= cy1 + 6 || ytop + f->height + 4 <= cy0; }
 int g_text_w(const font *f, const char *s) { return raw_w(f, tr(s), 0); }
-int g_text(const font *f, int x, int y, const char *s, u32 c) { return text16(f, x, y, tr(s), c, 0, 1); }
-void g_text_r(const font *f, int xr, int y, const char *s, u32 c) { s = tr(s); text16(f, xr - raw_w(f, s, 0), y, s, c, 0, 1); }
-void g_text_c(const font *f, int xc, int y, const char *s, u32 c) { s = tr(s); text16(f, xc - raw_w(f, s, 0) / 2, y, s, c, 0, 1); }
-int g_textb(const font *f, int x, int y, const char *s, u32 c, int track) { return text16(f, x, y - f->ascent, tr(s), c, track, 1); }
+int g_text(const font *f, int x, int y, const char *s, u32 c) { if (away(y, f)) return 0; return text16(f, x, y, tr(s), c, 0, 1); }
+void g_text_r(const font *f, int xr, int y, const char *s, u32 c) { s = tr(s); if (away(y, f)) return; text16(f, xr - raw_w(f, s, 0), y, s, c, 0, 1); }
+void g_text_c(const font *f, int xc, int y, const char *s, u32 c) { s = tr(s); if (away(y, f)) return; text16(f, xc - raw_w(f, s, 0) / 2, y, s, c, 0, 1); }
+int g_textb(const font *f, int x, int y, const char *s, u32 c, int track) { int yt = y - f->ascent; if (away(yt, f)) return 0; return text16(f, x, yt, tr(s), c, track, 1); }
 int g_textb_w(const font *f, const char *s, int track) { return raw_w(f, tr(s), track); }
 static int textb_c(const font *f, int xc, int y, const char *s, u32 c, int track) { int w = raw_w(f, s, track); text16(f, xc - w / 2, y - f->ascent, s, c, track, 1); return w; }
-int g_textb_c(const font *f, int xc, int y, const char *s, u32 c, int track) { return textb_c(f, xc, y, tr(s), c, track); }
-int g_textb_r(const font *f, int xr, int y, const char *s, u32 c, int track) { s = tr(s); int w = raw_w(f, s, track); text16(f, xr - w, y - f->ascent, s, c, track, 1); return w; }
+int g_textb_c(const font *f, int xc, int y, const char *s, u32 c, int track) { s = tr(s); if (away(y - f->ascent, f)) return 0; return textb_c(f, xc, y, s, c, track); }
+int g_textb_r(const font *f, int xr, int y, const char *s, u32 c, int track) { s = tr(s); if (away(y - f->ascent, f)) return 0; int w = raw_w(f, s, track); text16(f, xr - w, y - f->ascent, s, c, track, 1); return w; }
 static const char *fit(const font *f, const char *s, int track, int maxw, char *buf, int n)
 {
     if (raw_w(f, s, track) <= maxw) return s;
     int k = 0; while (s[k] && k < n - 5) { buf[k] = s[k]; k++; }
-    while (k > 0 && ((u8)buf[k] & 0xc0) == 0x80) k--;                 /* never cut inside a UTF-8 sequence */
+    if (s[k] && ((u8)s[k] & 0xc0) == 0x80) { while (k > 0 && ((u8)buf[k - 1] & 0xc0) == 0x80) k--; if (k > 0) k--; }   /* never cut inside a UTF-8 sequence */
     for (;;) {
         while (k > 0 && buf[k - 1] == ' ') k--;
         buf[k] = (char)0xe2; buf[k + 1] = (char)0x80; buf[k + 2] = (char)0xa6; buf[k + 3] = 0;   /* ellipsis */

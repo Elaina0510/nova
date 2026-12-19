@@ -67,3 +67,45 @@ void lut9_apply_ycc(const lu8 *t, int y, int cb, int cr, int *oy, int *ocb, int 
     int o[3]; lut9_sample(t, y << 8, cb << 8, cr << 8, o);
     *oy = q8_code(o[0]); *ocb = q8_code(o[1]); *ocr = q8_code(o[2]);
 }
+static int atan2_deg(int y, int x)
+{
+    int ax = x < 0 ? -x : x, ay = y < 0 ? -y : y, a;
+    if (ax == 0 && ay == 0) return 0;
+    if (ax >= ay) { int t = (ay << 8) / ax; a = (t * 45 + ((t * (256 - t)) >> 4) + 128) >> 8; }
+    else { int t = (ax << 8) / ay; a = 90 - ((t * 45 + ((t * (256 - t)) >> 4) + 128) >> 8); }
+    if (x < 0) a = 180 - a;
+    if (y < 0) a = 360 - a;
+    return a >= 360 ? a - 360 : a;
+}
+void lut9_apply_hsl_luma(lu8 *t, const int luma[8])
+{
+    /* BT.601 YCbCr hue angles (0=+Cb, 90=+Cr): Violet, Magenta, Red, Orange, Yellow, Green, Cyan, Blue */
+    static const short H_DEG[8] = { 22, 52, 109, 139, 171, 232, 289, 351 };
+    static const lu8   H_IDX[8] = {  6,  7,   0,   1,   2,   3,   4,   5 };
+    for (int ib = 0; ib < 9; ib++) {
+        int cb = (ib == 8 ? 63 : ib * 8) - 32;
+        for (int ir = 0; ir < 9; ir++) {
+            int cr = (ir == 8 ? 63 : ir * 8) - 32;
+            int r2 = cb * cb + cr * cr;
+            if (!r2) continue;
+            int deg = atan2_deg(cr, cb), d0, d1, b0, b1;
+            if (deg < H_DEG[0]) { d0 = H_DEG[7] - 360; b0 = H_IDX[7]; d1 = H_DEG[0]; b1 = H_IDX[0]; }
+            else if (deg >= H_DEG[7]) { d0 = H_DEG[7]; b0 = H_IDX[7]; d1 = H_DEG[0] + 360; b1 = H_IDX[0]; }
+            else { int k = 0; while (k < 6 && deg >= H_DEG[k + 1]) k++; d0 = H_DEG[k]; b0 = H_IDX[k]; d1 = H_DEG[k + 1]; b1 = H_IDX[k + 1]; }
+            int lv = (luma[b0] * (d1 - deg) + luma[b1] * (deg - d0)) / (d1 - d0);
+            if (!lv) continue;
+            int ws = (r2 * 256) / (r2 + 64);
+            int lws = lv * ws;
+            for (int iy = 0; iy < 9; iy++) {
+                lu8 *e = t + ((iy * 9 + ib) * 9 + ir) * 3;
+                int y = e[0];
+                if (y <= 0 || y >= 63) continue;
+                int wy = (y * (63 - y) * 256) / 992;
+                int num = lws * wy;
+                int dy = (num + (num >= 0 ? 81920 : -81920)) / 163840;
+                int ny = y + dy;
+                e[0] = (lu8)(ny < 0 ? 0 : ny > 63 ? 63 : ny);
+            }
+        }
+    }
+}

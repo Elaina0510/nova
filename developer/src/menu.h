@@ -6,10 +6,10 @@ struct page;
 typedef struct item {
     const char *label; u8 type, flags; i16 icon;
     int *val; const char *const *choices; int nch; int min, max, step; const char *unit;
-    void (*changed)(struct item *); const struct page *sub; const char *help;
-    const char *(*info)(struct item *);                      /* dynamic value text for IT_INFO / IT_ACTION */
+    void (*changed)(const struct item *); const struct page *sub; const char *help;
+    const char *(*info)(const struct item *);                      /* dynamic value text for IT_INFO / IT_ACTION */
 } item;
-typedef struct page { const char *title; i16 icon; item *items; int n; void (*side)(const struct page *, int sel, int x, int y, int w, int h);
+typedef struct page { const char *title; i16 icon; const item *items; int n; void (*side)(const struct page *, int sel, int x, int y, int w, int h);
                       const char *sub; } page;               /* sub: optional subtitle under the page title (added; may be left out) */
 typedef struct { u32 bg, rail, row, row_sel, text, dim, accent, accent_text, warn, ok, line; } theme;
 extern theme T;
@@ -23,6 +23,7 @@ void menu_draw(void);                                  /* renders the current ba
 void menu_toast(const char *msg, u32 ms);
 void menu_goto_tab(int t);
 int  menu_compact(void);                                 /* peek mode: one line, picture visible */
+int  menu_dirty_top(void);                             /* b31: first row that may have changed this frame (0 = all) */
 void menu_touch(int x, int y, int state);               /* LCD coordinates 720x480; 1 press, 3 move, 2 release */
 void menu_run_app(void (*draw)(int x, int y, int w, int h, u32 now), int (*key)(u32 pressed));   /* key returns 0 to exit */
 int  fmt_int(char *d, int v); int fmt_hex(char *d, u32 v, int digits); char *s_cat(char *d, const char *s);
@@ -36,3 +37,5 @@ int menu_test_screen(void); int menu_test_sel(void); int menu_test_select(const 
 /* S9: added for the S9-style menu (s9menu.c) */
 const page *const *menu_pages(int *n);                   /* the pages.c tabs given to menu_init */
 void menu_delegate(int what, const page *pg, void (*ret)(int closed));   /* open a NOVA screen for the S9 menu: 0 film shelf, 1 Real Time LUT, 2 page pg; ret(0) on back, ret(1) when closed */
+int pages_is_hsl(const page *p);                         /* 0 = Hue, 1 = Sat, 2 = Lum, -1 = not an HSL subpage */
+const page *pages_hsl_page(int mode);                    /* 0..2 -> pg_mixh / pg_mixs / pg_mixl */
