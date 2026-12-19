@@ -24,10 +24,17 @@ int spring_step(spring *s, int target, int dt, int hz100, int zeta100)
 {
     int w = 6434 * hz100 / 100;                             /* 2 pi hz, 1/1024 */
     long long w2 = (long long)w * w; int dmp = 2 * zeta100 * w / 100;   /* 1/2^20, 1/1024 */
+    /* A long list asks for jumps of tens of thousands of 16.16 px: the integrator's int velocity cannot carry that
+     * (the acceleration term alone overflows), and the spring used to stop half way and stay there. Anything past
+     * 2,048 px starts from there instead: the cut is invisible at that speed, and no other spring is ever this far. */
+    if ((long long)target - s->x > (1 << 27)) { s->x = target - (1 << 27); s->v = 0; }
+    else if ((long long)target - s->x < -(1 << 27)) { s->x = target + (1 << 27); s->v = 0; }
     while (dt > 0) {
         int h = dt > 8 ? 8 : dt, hk = h * 65536 / 1000;      /* step in seconds, 1/65536 */
         long long a = ((w2 * (long long)(target - s->x)) >> 20) - (((long long)dmp * s->v) >> 10);
-        s->v += (int)((a * hk) >> 16);
+        long long dv = (a * hk) >> 16;
+        if (dv > (1 << 30)) dv = 1 << 30; else if (dv < -(1 << 30)) dv = -(1 << 30);
+        s->v += (int)dv;
         s->x += (int)(((long long)s->v * hk) >> 16);
         dt -= 8;
     }

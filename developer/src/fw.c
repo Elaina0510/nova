@@ -61,7 +61,10 @@ static void nj_note(u32 a, const u8 *b, u32 n, int code)
     }
     volatile nj_hdr *j = (volatile nj_hdr *)NJ_AT; u32 st = irq_lock();
     for (u32 i = j->n; i-- > 0; ) { volatile nj_ent *e = &j->e[i];
-        if (e->addr == a && e->len == n) { for (u32 k = 0; k < n; k++) e->mine[k] = b[k]; irq_restore(st); return; }
+        /* a write inside the newest entry that covers it only changes what NOVA's bytes are there. This used to need the
+         * same address AND length, which a byte never has once it was coalesced into an 8-byte entry below: every film
+         * change (feat.c fam_from_look, 5 x 0x13e bytes) added ~290 entries and the journal was full at the fourth */
+        if (a >= e->addr && a + n <= e->addr + e->len) { for (u32 k = 0; k < n; k++) e->mine[a - e->addr + k] = b[k]; irq_restore(st); return; }
         if (a < e->addr + e->len && e->addr < a + n) break;               /* overlaps an older entry: new entry (replayed first) */
     }
     if (j->n) { volatile nj_ent *e = &j->e[j->n - 1];                     /* coalesce sequential small writes (byte-wise tables) */

@@ -242,17 +242,22 @@ int g9cs_check(int slot)
 }
 
 /* ---- apply (UI task) ---------------------------------------------------------------------------------------------------- */
+/* The settings block is the camera's own data, not a patch: these bytes are written directly, not with p_poke8. p_poke8
+ * notes every write into the firmware image ranges in the warm-restart journal (fw.c nj_note, unhook.h), this block included,
+ * and the next NOVA load "undid" the restore: each setting still at its restored value went back to what it was before
+ * (and one restore took ~90 journal entries, ~600 with the C slots, of the 878 there are). */
+static void put8(u32 a, u8 v) { *(volatile u8 *)a = v; }
 static u32 write_regions(const u8 *src, const region *r, int c, u8 *save, u32 pos)
 {
     for (int i = 0; i < c; i++) for (u32 j = 0; j < r[i].len; j++) {
         if (save) save[pos] = p_peek8(r[i].addr + j);
-        p_poke8(r[i].addr + j, src[pos]); pos++;
+        put8(r[i].addr + j, src[pos]); pos++;
     }
     return pos;
 }
 static void undo_regions(const region *r, int c, const u8 *save, u32 *pos)
 {
-    for (int i = 0; i < c; i++) for (u32 j = 0; j < r[i].len; j++) { p_poke8(r[i].addr + j, save[*pos]); (*pos)++; }
+    for (int i = 0; i < c; i++) for (u32 j = 0; j < r[i].len; j++) { put8(r[i].addr + j, save[*pos]); (*pos)++; }
 }
 /* runs in the UI task (queued with p_ui_call); buf = validated file image */
 int g9cs_commit_job(u32 bufa, u32 len, u32 with_slots, u32 unused)
