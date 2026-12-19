@@ -1031,7 +1031,7 @@ int feat_vlog_companion(int lk)
     if (pfx(n, "VLogL")) return has_sub(n, "VG") ? VLOG_VGO : VLOG_LIFT;
     return -1;
 }
-static int auto_look, auto_lut, lut_before;
+static int auto_look, auto_lut, lut_before, boot_comp_off;
 static int byp_look, byp_lut;                                            /* home AF/AE shortcut: saved look + LUT pair */
 int feat_looks_can_restore(void) { return (byp_look > 0 && byp_look <= look_count()) || (byp_lut > 0 && byp_lut <= n_luts); }
 int feat_looks_toggle(int defer)
@@ -1047,7 +1047,7 @@ int feat_looks_toggle(int defer)
     cfg.lut  = (byp_lut > 0 && byp_lut <= n_luts) ? byp_lut : 0;
     stash_on = 0;
     int comp = feat_vlog_companion(cfg.look);
-    if (comp >= 0) { auto_look = cfg.look; auto_lut = n_pack_luts + comp + 1; } else { auto_look = 0; auto_lut = 0; }
+    if (comp >= 0) { auto_look = cfg.look; auto_lut = (cfg.lut == n_pack_luts + comp + 1) ? cfg.lut : -1; } else { auto_look = 0; auto_lut = 0; }
     if (defer) feat_look_defer(); else feat_apply_look();
     return 1;
 }
@@ -1323,7 +1323,7 @@ void feat_defaults(void)
 {
     p_memset(&cfg, 0, sizeof cfg);
     p_memset(film_fav, 0, sizeof film_fav); film_fav0 = 0; n_lut_fav = 0; n_rec = 0;   /* favourites + recent start empty */
-    cfg.look_strength = 100; cfg.look_colour = 1; auto_look = auto_lut = 0; byp_look = byp_lut = 0; stash_on = 0; cfg.opacity = 100; cfg.guide_color = 0; cfg.guide_dim = 2; cfg.hud = 1; cfg.splash = 3; cfg.sscan_hz = 5000;
+    cfg.look_strength = 100; cfg.look_colour = 1; auto_look = auto_lut = 0; boot_comp_off = 0; byp_look = byp_lut = 0; stash_on = 0; cfg.opacity = 100; cfg.guide_color = 0; cfg.guide_dim = 2; cfg.hud = 1; cfg.splash = 3; cfg.sscan_hz = 5000;
     cfg.touch = 1;    /* touch pass (night 4): the touch hook is installed by default (not stored in NOVA.CFG); Interface > Touch control (menu_touch_on) only makes the menus ignore taps, the hook stays so nothing leaks to the camera */
     g9p_defaults();   /* G9P */
     p_memcpy(&cfg_def, &cfg, sizeof cfg);
@@ -1339,7 +1339,10 @@ static char *put_kv(char *p, const char *k, int v) { p = s_cat(p, k); *p++ = '='
 static int cfg_serialize(char *buf)
 {
     char *p = buf; *p = 0; p = s_cat(p, CFG_HEAD);
-    int lut_saved = cfg.lut; if (auto_look) cfg.lut = 0;   /* b28: the V-Log companion LUT is not a user choice */
+    int lut_saved = cfg.lut;
+    int auto_active = (auto_look && cfg.lut == auto_lut);
+    int comp_off = (auto_look && !auto_active && cfg.lut == 0);
+    if (auto_active) cfg.lut = 0;   /* b28: only omit the companion LUT when it is still the auto-loaded one */
 #define X(n, lo, hi) p = put_kv(p, #n, cfg.n);
     CFG_ITEMS(X)
     G9P_CFG_ITEMS(X)   /* G9P */
@@ -1356,6 +1359,7 @@ static int cfg_serialize(char *buf)
           *p++ = '\n'; *p = 0; } }
     if (n_rec > 0) { p = s_cat(p, "recent="); for (int i = 0; i < n_rec; i++) { if (i) *p++ = ','; p += fmt_int(p, rec_film[i]); } *p++ = '\n'; *p = 0; }
     for (int i = 0; i < n_base && p < buf + NOVA_SCRATCH - 600; i++) { p = s_cat(p, "lutbase."); p = s_cat(p, base_name[i]); *p++ = '='; *p++ = (char)('0' + base_val[i]); *p++ = '\n'; *p = 0; }   /* card LUT bases */
+    if (comp_off) p = put_kv(p, "lutcomp", 0);
     p = s9_cfg_save(p);                                                  /* S9: options + My Menu (< 256 bytes) */
     p = s_cat(p, "end\n");
     cfg.lut = lut_saved;                                                /* b28 */
@@ -1473,6 +1477,7 @@ static void cfg_parse(char *buf)
 #define X(k, var, lo, hi, def) if (keyeq(l, #k, kl)) var = (bad || v < (lo) || v > (hi)) ? (def) : v;
             EXTRA_ITEMS(X)
 #undef X
+            if (kl == 7 && keyeq(l, "lutcomp", 7) && !bad && v == 0) boot_comp_off = 1;
             if (kl == 9 && keyeq(l, "open_gate", 9) && !bad && v == 2) { cfg.open_gate = 0; cfg.c24 = 4; }
             if (keyeq(l, "lutname", kl)) { int k = 0; for (const char *r = e + 1; *r && *r != '\n' && *r != '\r' && k < 19; r++) lutname[k++] = *r; lutname[k] = 0; }
             if (kl == 8 && keyeq(l, "favfilm0", 8)) { film_fav0 = (unsigned char)(v != 0); }
@@ -1528,6 +1533,12 @@ const char *feat_boot_note(void) { return boot_note; }
 void feat_boot_apply(void)
 {
     nova_rtc_ymd = p_rtc_ymd();
+    { int comp = feat_vlog_companion(cfg.look);
+      if (comp >= 0 && (cfg.lut > 0 || boot_comp_off)) {
+          auto_look = cfg.look;
+          auto_lut = (cfg.lut == n_pack_luts + comp + 1) ? cfg.lut : -1;
+      }
+      boot_comp_off = 0; }
     feat_apply_look(); feat_apply_rec_limit();
     if (cfg.touch) p_touch_enable(1);
     if (cfg.cinelike) feat_apply_native();

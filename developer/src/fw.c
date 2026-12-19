@@ -162,20 +162,30 @@ int p_fsize(void)
 /* firmware variable pool 3 (map/system-api.md 2.2; owner: postboot2's movie/playback engine, 0x48400 bytes, about
  * 0x47d50 free in live view): ref_mpl 0x33c68 {wtskid, fmplsz, fblksz}, pget_mpl 0x2ea1c (never blocks), rel_mpl
  * 0x2f244. NOVA leases only while its menu is open, never while recording, and only if 128 KiB stay free after it. */
-static void *lease_p; static u32 lease_n;
+#define LEASE_MAX 4
+static void *lease_ps[LEASE_MAX]; static u32 lease_ns[LEASE_MAX];
 volatile u32 nova_lease_stats[4];                                         /* granted, refused, released, last fblksz */
 void *p_lease(u32 size)
 {
-    u32 r[3] = {0, 0, 0}; void *p = 0;
-    if (lease_p || st_recording()) { nova_lease_stats[1]++; return 0; }
+    u32 r[3] = {0, 0, 0}; void *p = 0; int s = -1;
+    for (int i = 0; i < LEASE_MAX; i++) if (!lease_ps[i]) { s = i; break; }
+    if (s < 0 || st_recording()) { nova_lease_stats[1]++; return 0; }
     if (p_call(0x33c68u | 1, 3, (u32)r, 0, 0) != 0) { nova_lease_stats[1]++; return 0; }
     nova_lease_stats[3] = r[2];
     if (r[2] < size + 0x8000u) { nova_lease_stats[1]++; return 0; }
     if (p_call(0x2ea1cu | 1, 3, size, (u32)&p, 0) != 0 || !p) { nova_lease_stats[1]++; return 0; }
-    lease_p = p; lease_n = size; nova_lease_stats[0]++; return p;
+    lease_ps[s] = p; lease_ns[s] = size; nova_lease_stats[0]++; return p;
 }
-void p_unlease(void *p) { if (p && p == lease_p) { p_call(0x2f244u | 1, 3, (u32)p, 0, 0); lease_p = 0; lease_n = 0; nova_lease_stats[2]++; } }
-static void lease_forget(void) { lease_p = 0; lease_n = 0; }     /* warm restart: the kernel re-created the pools */
+void p_unlease(void *p)
+{
+    if (!p) return;
+    for (int i = 0; i < LEASE_MAX; i++) if (lease_ps[i] == p) {
+        p_call(0x2f244u | 1, 3, (u32)p, 0, 0);
+        lease_ps[i] = 0; lease_ns[i] = 0; nova_lease_stats[2]++;
+        return;
+    }
+}
+static void lease_forget(void) { for (int i = 0; i < LEASE_MAX; i++) { lease_ps[i] = 0; lease_ns[i] = 0; } }     /* warm restart: the kernel re-created the pools */
 #ifdef NOVA_TEST
 int p_screenshot(void)                       /* slim: developer tool, TEST build only */
 {
@@ -408,7 +418,9 @@ static void render(void)
     ovl_band_claim();
     if (!front || front != hash_front) hash_valid = 0;
     extern int menu_prewarm(void) __attribute__((weak));
+    extern int menu_skip_hash(void) __attribute__((weak));
     int dirty = hash_valid ? menu_dirty_top() : 0, bands_kept = 0;       /* b31: rows above this still hold the last frame */
+    int skip_hash = front && menu_skip_hash && menu_skip_hash();         /* shelf glide: bands always change, skip 311K-pixel FNV-1a */
     if (!dirty && menu_prewarm && menu_prewarm()) {                      /* warm Chinese string/glyph cache offscreen so front updates all at once */
         for (int y0 = 0; y0 < SCR_H; y0 += BAND_H) { g_band(band, y0, BAND_H); menu_draw(); }
     }
@@ -417,10 +429,16 @@ static void render(void)
         t0 = sys_ticks();
         g_band(band, y0, BAND_H);
         menu_draw();
-        u32 hs = front ? g_band_hash() : 0; td += sys_ticks() - t0;
-        if (front && hash_valid && band_hash[i] == hs) continue;
+        if (skip_hash && i > 0) {
+            td += sys_ticks() - t0;
+            band_hash[i] = 0;
+        } else {
+            u32 hs = front ? g_band_hash() : 0; td += sys_ticks() - t0;
+            if (front && hash_valid && band_hash[i] == hs) continue;
+            band_hash[i] = hs;
+        }
         if (front) { disp_alive(); if (disp_front() != front) { hash_valid = 0; return; } }   /* handed back meanwhile (dead-man / watchdog): stop writing at once */
-        band_hash[i] = hs; sent++; t0 = sys_ticks();
+        sent++; t0 = sys_ticks();
         if (front) g_present((u32 *)front, 0, OSD_STRIDE, 0); else g_present((u32 *)OSD0, (u32 *)OSD1, OSD_STRIDE, 0);
         tp += sys_ticks() - t0; t0 = sys_ticks();
         if (front) osd_flush(front, y0, BAND_H); else { osd_flush(OSD0, y0, BAND_H); osd_flush(OSD1, y0, BAND_H); }

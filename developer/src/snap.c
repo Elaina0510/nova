@@ -21,6 +21,10 @@
 #include "feat.h"
 #include "i18n.h"
 #include "assets.h"
+#else
+#ifndef tr
+#define tr(s) (s)
+#endif
 #endif
 
 #ifndef SNAP_MOTOR_HOOK_READY
@@ -148,7 +152,7 @@ static const char *parse_int(const char *p, int *out)
 /* Format distance in mm as compact meters: e.g. "0.8", "1.3", "4.2", "12", "INF" */
 static char *fmt_dist_m(char *p, char *end, int mm)
 {
-    if (mm <= 0 || mm >= 99000) return append_str(p, end, "INF");
+    if (mm <= 0 || mm >= 99000) return append_str(p, end, tr("INF"));
     int dm = (mm + 50) / 100;   /* decimeters (0.1 m) */
     if (dm < 1) dm = 1;
     if (dm >= 100) {
@@ -347,11 +351,11 @@ int snap_cal_record(int slot, char *msg, int max)
 {
     char *p = msg, *end = msg + max;
     if (slot < 0 || slot >= SNAP_SLOTS) {
-        if (msg) append_str(p, end, "Invalid slot");
+        if (msg) append_str(p, end, tr("Invalid slot"));
         return -1;
     }
     if (!st_lens_attached()) {
-        if (msg) append_str(p, end, "No lens attached");
+        if (msg) append_str(p, end, tr("No lens attached"));
         return -2;
     }
     char key[SNAP_NAME_MAX];
@@ -364,8 +368,8 @@ int snap_cal_record(int slot, char *msg, int max)
     if (!p_recording()) cal_save_to_card();
 
     if (msg) {
-        p = append_str(p, end, "Saved ");
-        p = append_str(p, end, SNAP_DIST_LABELS[slot]);
+        p = append_str(p, end, tr("Saved "));
+        p = append_str(p, end, tr(SNAP_DIST_LABELS[slot]));
         p = append_str(p, end, " = ");
         p = append_int(p, end, pos);
     }
@@ -376,21 +380,21 @@ int snap_cal_clear_lens(char *msg, int max)
 {
     char *p = msg, *end = msg + max;
     if (!st_lens_attached()) {
-        if (msg) append_str(p, end, "No lens attached");
+        if (msg) append_str(p, end, tr("No lens attached"));
         return -1;
     }
     char key[SNAP_NAME_MAX];
     cur_lens_key(key, sizeof(key));
     int idx = find_lens_idx(key);
     if (idx < 0) {
-        if (msg) append_str(p, end, "No calibration for this lens");
+        if (msg) append_str(p, end, tr("No calibration for this lens"));
         return 0;
     }
     cal_db[idx].valid_mask = 0;
     for (int s = 0; s < SNAP_SLOTS; s++) cal_db[idx].pos[s] = 0;
     cal_dirty = 1;
     if (!p_recording()) cal_save_to_card();
-    if (msg) append_str(p, end, "Cleared lens calibration");
+    if (msg) append_str(p, end, tr("Cleared lens calibration"));
     return 0;
 }
 
@@ -798,20 +802,20 @@ void snap_poll(u32 now, int menu_open)
         fn_pending_note = 0;
         snap_apply();
         if (kind) {
-            char note[48];
+            char note[64];
             char *p = note, *end = note + sizeof(note);
             if (kind == 1) {
                 if (snap_on) {
-                    p = append_str(p, end, "Snap ON: ");
-                    p = append_str(p, end, SNAP_DIST_LABELS[snap_slot]);
-                    if (drv_state == SNAP_DRV_UNCAL) p = append_str(p, end, " (uncal)");
+                    p = append_str(p, end, tr("Snap ON: "));
+                    p = append_str(p, end, tr(SNAP_DIST_LABELS[snap_slot]));
+                    if (drv_state == SNAP_DRV_UNCAL) p = append_str(p, end, tr(" (uncal)"));
                 } else {
-                    p = append_str(p, end, "Snap OFF");
+                    p = append_str(p, end, tr("Snap OFF"));
                 }
             } else {
-                p = append_str(p, end, "Snap: ");
-                p = append_str(p, end, SNAP_DIST_LABELS[snap_slot]);
-                if (drv_state == SNAP_DRV_UNCAL) p = append_str(p, end, " (uncal)");
+                p = append_str(p, end, tr("Snap: "));
+                p = append_str(p, end, tr(SNAP_DIST_LABELS[snap_slot]));
+                if (drv_state == SNAP_DRV_UNCAL) p = append_str(p, end, tr(" (uncal)"));
             }
             feat_note(note, 1600);
         }
@@ -888,11 +892,11 @@ int snap_hud_text(char *b)
     if (snap_slot < 0 || snap_slot >= SNAP_SLOTS) return 0;
 
     char *p = b, *end = b + 76;
-    p = append_str(p, end, "SNAP ");
-    p = append_str(p, end, SNAP_DIST_LABELS[snap_slot]);
+    p = append_str(p, end, tr("SNAP "));
+    p = append_str(p, end, tr(SNAP_DIST_LABELS[snap_slot]));
 
     if (drv_state == SNAP_DRV_UNCAL) {
-        append_str(p, end, " (uncal)");
+        append_str(p, end, tr(" (uncal)"));
         return 1;
     }
     if (drv_state == SNAP_DRV_SEEKING || drv_state == SNAP_DRV_WAIT_MF) {
@@ -1006,15 +1010,15 @@ static void snap_changed(const item *it)
 {
     (void)it;
     snap_apply();
-    char msg[48];
+    char msg[64];
     char *p = msg, *end = msg + sizeof(msg);
     if (!snap_on) {
-        append_str(p, end, "Snap focus off");
+        append_str(p, end, tr("Snap focus off"));
     } else {
-        p = append_str(p, end, "Snap ");
-        p = append_str(p, end, SNAP_DIST_LABELS[snap_slot]);
-        if (drv_state == SNAP_DRV_UNCAL) p = append_str(p, end, " (calibrate first)");
-        else if (drv_state == SNAP_DRV_NOHOOK) p = append_str(p, end, " (MF ready)");
+        p = append_str(p, end, tr("Snap "));
+        p = append_str(p, end, tr(SNAP_DIST_LABELS[snap_slot]));
+        if (drv_state == SNAP_DRV_UNCAL) p = append_str(p, end, tr(" (calibrate first)"));
+        else if (drv_state == SNAP_DRV_NOHOOK) p = append_str(p, end, tr(" (MF ready)"));
     }
     menu_toast(msg, 1800);
 }
@@ -1022,7 +1026,7 @@ static void snap_changed(const item *it)
 static void act_cal_record(const item *it)
 {
     (void)it;
-    char msg[48];
+    char msg[64];
     snap_cal_record(snap_slot, msg, sizeof(msg));
     menu_toast(msg, 2000);
 }
@@ -1030,7 +1034,7 @@ static void act_cal_record(const item *it)
 static void act_cal_clear(const item *it)
 {
     (void)it;
-    char msg[48];
+    char msg[64];
     snap_cal_clear_lens(msg, sizeof(msg));
     menu_toast(msg, 1800);
 }
@@ -1048,18 +1052,18 @@ static const char *inf_lens(const item *it)
     (void)it;
     static char b[48];
     char *p = b, *end = b + sizeof(b);
-    if (!st_lens_attached()) return "No lens";
+    if (!st_lens_attached()) return tr("No lens");
     char key[SNAP_NAME_MAX];
     cur_lens_key(key, sizeof(key));
     int pos = st_focus_pos();
     int target = 0;
-    p = append_str(p, end, "pos ");
+    p = append_str(p, end, tr("pos "));
     p = append_int(p, end, pos);
     if (snap_cal_get(key, snap_slot, &target)) {
-        p = append_str(p, end, " / cal ");
+        p = append_str(p, end, tr(" / cal "));
         p = append_int(p, end, target);
     } else {
-        p = append_str(p, end, " (uncal)");
+        p = append_str(p, end, tr(" (uncal)"));
     }
     return b;
 }

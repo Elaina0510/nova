@@ -71,6 +71,7 @@ static section sects[12]; static int nsects, looks_tab = -1;
 static const page *const *g_tabs; static int g_ntabs, g_open, compact;
 static int peek_active, peek_saved_look, peek_saved_lut;
 static int m_last_sel, m_last_sp = -1, m_last_n, m_last_compact;
+static const item *m_last_picker; static int m_last_pick_sel, m_last_pick_pend;
 typedef struct { int scr, sect; const page *pg; int sel, scroll; } frame;
 static frame stk[10]; static int sp;
 static u32 now, last_tick, opened_at, tr_t0; static int tr_on, m_prewarm;
@@ -477,15 +478,28 @@ static void pick_show(int k, int snap)
     if (top < t) t = top; if (top + OPT_H > t + vis) t = top + OPT_H - vis;
     sh_scroll_to = clampi(t, 0, pick_list_max()); sh_fling = 0; if (snap) { sh_scroll.x = sh_scroll_to << 16; sh_scroll.v = 0; }
 }
+static int sheet_top_y(void)
+{
+    int s12 = sheet.x >> 4, e = ease_out(s12), h = sheet_h(), y = SCR_H - h * e / 4096;
+    return y < SHEET_TOP_MIN ? SHEET_TOP_MIN : y;
+}
 static void open_picker(const item *it)
 {
     picker = it; pick_sel = it->val ? clampi(*it->val, 0, it->nch - 1) : 0; pick_pend = -1;
-    int mw = 0; for (int k = 0; k < it->nch; k++) { int w = g_textb_w(&F_MDB, it->choices[k], 0); if (w > mw) mw = w; }
-    int cw3 = (SCR_W - 48 - 2 * GAP) / 3, cw2 = (SCR_W - 48 - GAP) / 2;
-    pick_cols = mw + 64 <= cw3 ? 3 : mw + 64 <= cw2 ? 2 : 1;
-    pick_chip_w = pick_cols == 3 ? cw3 : cw2;
-    pick_list = pick_cols == 1 || pick_rows() > 3;
-    if (pick_list) { pick_cols = 1; sh_scroll_to = 0; pick_show(pick_sel, 1); if (pick_sel > 1) { sh_scroll_to = clampi((pick_sel - 1) * OPT_H, 0, pick_list_max()); sh_scroll.x = sh_scroll_to << 16; } }
+    if (it->nch > 9) {
+        /* > 3 rows even in 3 columns: skip measuring every choice string (avoids dozens of cold SD card tr() reads) */
+        pick_cols = 1; pick_list = 1;
+    } else {
+        int mw = 0; for (int k = 0; k < it->nch; k++) { int w = g_textb_w(&F_MDB, it->choices[k], 0); if (w > mw) mw = w; }
+        int cw3 = (SCR_W - 48 - 2 * GAP) / 3, cw2 = (SCR_W - 48 - GAP) / 2;
+        pick_cols = mw + 64 <= cw3 ? 3 : mw + 64 <= cw2 ? 2 : 1;
+        pick_chip_w = pick_cols == 3 ? cw3 : cw2;
+        pick_list = pick_cols == 1 || pick_rows() > 3;
+        if (pick_list) pick_cols = 1;
+    }
+    if (pick_list) { sh_scroll_to = 0; pick_show(pick_sel, 1); if (pick_sel > 1) { sh_scroll_to = clampi((pick_sel - 1) * OPT_H, 0, pick_list_max()); sh_scroll.x = sh_scroll_to << 16; } }
+    sheet.x = Q16(1); sheet.v = 0;
+    m_prewarm = 1;
 }
 static void pick_apply(int k)
 {
@@ -985,7 +999,7 @@ static void pose_of(int d, can_pose *p, int lift, int spread)
     p->light = clampi(256 - (n * 108 >> 16) - (f * 77 >> 16), 0, 256);
     p->rot = (int)(((long long)d * 5571) >> 16);
     p->floor_y = FLOOR_Y - (n * 12 >> 16) - (f * 8 >> 16) - lift;
-    p->leader = 256; p->fast = ABS(sh_pos.v) > Q16(12) / 10;
+    p->leader = 256; p->fast = (ABS(sh_pos.v) > Q16(2) / 10) || (sh_pos.x != (sh_target << 16));
     p->reflect = clampi(Q16(125) / 100 - ad, 0, 65536) * 64 >> 16;
 }
 void menu_tick(u32 now_ms)
@@ -1000,7 +1014,8 @@ void menu_tick(u32 now_ms)
     if (s == SC_PAGE) for (int i = 0; i < nvr; i++) { const item *it = vr[i].it;
         if (it->type == IT_TOGGLE) spring_step(&knob[i], it->val && *it->val ? Q16(1) : 0, dt, 520, 95);
         else if (it->type == IT_INT && it->val && !is_wide_int(it)) { knob[i].x = knob_of(it); knob[i].v = 0; } }
-    spring_step(&sheet, (picker || confirm || adj) ? Q16(1) : 0, dt, 300, 95);
+    if (picker || confirm || adj) spring_step(&sheet, Q16(1), dt, 300, 95);
+    else { sheet.x = 0; sheet.v = 0; }
     if (picker && pick_list) { if (sh_fling && !(tc.down && tc.mode == M_SHEET)) fling_step(&sh_scroll, &sh_fling, &sh_scroll_to, pick_list_max(), dt);
                                else if (!(tc.down && tc.mode == M_SHEET)) spring_step(&sh_scroll, sh_scroll_to << 16, dt, 300, 95); }
     if (tc.down && !tc.drag && (tc.kind & HK_REPEAT) && tc.id >= 0 && (int)(now - tc.next) >= 0) {      /* press and hold: auto-repeat, faster and faster */
@@ -1011,7 +1026,7 @@ void menu_tick(u32 now_ms)
     if (s == SC_HOME) { spring_step(&home_spin, 0, dt, 90, 70); if (cfg.look) can_want(cfg.look); }
     if (s == SC_SHELF) {
         int goal = (sh_target << 16) + sh_nudge * Q16(18) / 100;
-        if (!(tc.down && tc.drag && tc.mode == 2)) spring_step(&sh_pos, goal, dt, 210, 86);
+        if (!(tc.down && tc.drag && tc.mode == 2)) spring_step(&sh_pos, goal, dt, 420, 95);
         if (sh_nudge && ABS(sh_pos.x - goal) < Q16(5) / 100) sh_nudge = 0;
         spring_step(&sh_drop, 0, dt, 260, 90);
         if (sh_loading && now - sh_load_t0 > 1150) sh_loading = 0;
@@ -1583,10 +1598,10 @@ static void sheet_frame(int y, int h, const char *title, int done_btn)
 }
 static void draw_sheets(void)
 {
+    if (!picker && !confirm && !adj) { sheet.x = 0; sheet.v = 0; return; }
     if (sheet.x <= 200) return;
-    int s12 = sheet.x >> 4, e = ease_out(s12), pid = pressed_id(), kf = !touch_mode;
-    int h = sheet_h(), y = SCR_H - h * e / 4096;
-    if (y < SHEET_TOP_MIN) y = SHEET_TOP_MIN;
+    int s12 = sheet.x >> 4, pid = pressed_id(), kf = !touch_mode;
+    int h = sheet_h(), y = sheet_top_y();
     g_dim(0, 0, SCR_W, y + 22, 256 - s12 * 130 / 4096);
     if (picker) {
         const item *it = picker; int n = it->nch, pend = pick_pend >= 0;
@@ -1682,21 +1697,30 @@ static void edge_hint(void)                                   /* the left-edge b
 void menu_draw(void)
 {
     m_last_sel = L.sel; m_last_sp = sp; m_last_n = nvr; m_last_compact = compact;   /* b31: what the last frame showed, for menu_dirty_top */
+    m_last_picker = picker; m_last_pick_sel = pick_sel; m_last_pick_pend = pick_pend;
     g_noclip();
-    { int y0, y1; ui_hits_begin(g_rows(&y0, &y1) && y0 == 0); }               /* touch pass: the first band records the targets */
+    int by0, by1; g_rows(&by0, &by1);
+    ui_hits_begin(by0 == 0);                                                  /* touch pass: the first band records the targets */
     if (!g_open && s9_is_open()) { s9_draw(); ui_toast_draw(now); return; }        /* S9: */
     if (!g_open) { g_clear(0); return; }
     if (compact && !picker && !confirm && !adj) { g_clear(0); draw_peek(); ui_toast_draw(now); return; }
-    switch (stk[sp].scr) {
-    case SC_HOME: draw_home(); break;
-    case SC_PAGE: draw_page(); break;
-    case SC_LUT: draw_lut(); break;
-    case SC_SHELF: draw_shelf(); break;
-    case SC_DETAIL: draw_detail(); break;
-    case SC_APP: draw_app(); break;
+    int skip_bg = (picker || confirm || adj) && sheet.x > 200 && by0 >= sheet_top_y() + 22;
+    if (skip_bg) {
+        /* Solid sheet covers x=8..712 from sheet_top+22 to SCR_H: skip redrawing the hidden page/panel behind it */
+        g_fill(0, by0, 8, by1 - by0, ui_gray(12));
+        g_fill(SCR_W - 8, by0, 8, by1 - by0, ui_gray(12));
+    } else {
+        switch (stk[sp].scr) {
+        case SC_HOME: draw_home(); break;
+        case SC_PAGE: draw_page(); break;
+        case SC_LUT: draw_lut(); break;
+        case SC_SHELF: draw_shelf(); break;
+        case SC_DETAIL: draw_detail(); break;
+        case SC_APP: draw_app(); break;
+        }
     }
     g_noclip();
-    if (tr_on) { int t = (int)(now - tr_t0); if (t < 50) g_dim(0, STATUS_H, SCR_W, SCR_H - STATUS_H, 70 + 186 * ease_out(clamp12(t, 50)) / 4096); else tr_on = 0; }
+    if (!skip_bg && tr_on) { int t = (int)(now - tr_t0); if (t < 50) g_dim(0, STATUS_H, SCR_W, SCR_H - STATUS_H, 70 + 186 * ease_out(clamp12(t, 50)) / 4096); else tr_on = 0; }
     edge_hint();
     draw_sheets();
     ui_toast_draw(now);
@@ -1707,10 +1731,21 @@ void menu_draw(void)
  * actually stalls the frame. Returns the first row that may have changed (0 = the whole screen). Deliberately
  * conservative: anything that is not a bare list glide returns 0. */
 int menu_prewarm(void) { int r = m_prewarm; m_prewarm = 0; return r; }
+int menu_skip_hash(void)
+{
+    if (!g_open || compact || picker || confirm || adj || tr_on || iris_on() || s9_is_open()) return 0;
+    return stk[sp].scr == SC_SHELF && !sh_loading && sh_drop.x == 0 && menu_animating();
+}
 int menu_dirty_top(void)
 {
-    if (!g_open || compact || picker || confirm || adj || s9_is_open()) return 0;
+    if (!g_open || compact || confirm || adj || s9_is_open()) return 0;
     if (tr_on || iris_on() || ui_toast_active(now)) return 0;
+    if (picker) {
+        if (!pick_list || sheet.x != Q16(1) || picker != m_last_picker || sp != m_last_sp || nvr != m_last_n || compact != m_last_compact) return 0;
+        if (!menu_animating()) return 0;
+        return (pick_sel == m_last_pick_sel && pick_pend == m_last_pick_pend) ? (SHEET_TOP_MIN + 84) : SHEET_TOP_MIN;
+    }
+    if (stk[sp].scr == SC_SHELF && sp == m_last_sp && compact == m_last_compact && !sh_loading && sh_drop.x == 0 && menu_animating()) return 48;
     if (stk[sp].scr != SC_PAGE && stk[sp].scr != SC_LUT) return 0;
     if (sp != m_last_sp || nvr != m_last_n || compact != m_last_compact) return 0;
     if (!menu_animating()) return 0;

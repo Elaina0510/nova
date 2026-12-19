@@ -445,7 +445,7 @@ void can_draw(int film, const can_pose *p)
     if (bot <= cy0 || top >= cy1 || rx <= cx0 || lx >= cx1) return;
     const slot *c = find_slot(film); if (!c) return;
     can_geo g;
-    if (p->leader) { can_geo gl0; if (prepare(c, p, &gl0, cx0, cx0, 0)) draw_leader(c, p, (gl0.yc8 + gl0.tb8) >> 8, gl0.s, cx0, cx1, cy0, cy1); }
+    if (p->leader && !(p->fast && p->light < 100)) { can_geo gl0; if (prepare(c, p, &gl0, cx0, cx0, 0)) draw_leader(c, p, (gl0.yc8 + gl0.tb8) >> 8, gl0.s, cx0, cx1, cy0, cy1); }
     int e_c_est = (RC * p->scale * TILT) >> 8, yc8_est = p->floor_y * 256 - (e_c_est + (TB + HB + BB) * p->scale);
     int need_cap = cy0 < ((yc8_est + e_c_est) >> 8) + 2;
     if (!prepare(c, p, &g, cx0, cx1, need_cap)) return;
@@ -493,11 +493,13 @@ static void backdrop(int (*fn)(int, int))
     u32 a = ui_bg_alpha();
     for (int y = y0; y < y1; y++) {
         u32 *row = g_row(y); int p1 = fn(0, y) * 16;
-        for (int x = 0; x < SCR_W; x += 8) {
-            int p0 = p1; p1 = fn(x + 8, y) * 16; int p = p0, dp = (p1 - p0) >> 3;
-            int lv = (p0 + p1) >> 5; u32 c = ramp_tab[0][lv >= LV_MAX ? 255 : lv >> 4];     /* the light hardly changes across 8 px: one colour per step */
+        /* stage_lv / plain_lv are horizontally symmetric around x = 360: evaluate left half and mirror to right half */
+        for (int x = 0; x < SCR_W / 2; x += 8) {
+            int p0 = p1; p1 = fn(x + 8, y) * 16;
+            int lv = (p0 + p1) >> 5; u32 c = ramp_tab[0][lv >= LV_MAX ? 255 : lv >> 4];
             if (a < 255) c = (a << 24) | (((c & 0xff00ffu) * a >> 8) & 0xff00ffu) | (((c & 0xff00u) * a >> 8) & 0xff00u);
-            u32 *q = row + x; q[0] = c; q[1] = c; q[2] = c; q[3] = c; q[4] = c; q[5] = c; q[6] = c; q[7] = c; (void)dp; (void)p;
+            u32 *q = row + x; q[0] = c; q[1] = c; q[2] = c; q[3] = c; q[4] = c; q[5] = c; q[6] = c; q[7] = c;
+            u32 *m = row + (SCR_W - 8 - x); m[0] = c; m[1] = c; m[2] = c; m[3] = c; m[4] = c; m[5] = c; m[6] = c; m[7] = c;
         }
     }
 }
