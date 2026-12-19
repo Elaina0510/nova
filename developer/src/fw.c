@@ -311,15 +311,17 @@ u32 p_ip_calls(void) { return nova_ip_calls; }
 int p_arena_free(void) { return p_peek32(0x03c5b1f4) == 0x18 && !st_recording(); }      /* current memory mode (what memmode_get 0x2b6fca returns) == live view in recording mode */
 /* ---- native UI integration (native.c): calls in the UI task, Cinelike in the camera's own menu, an Fn button for NOVA ---- */
 int p_ui_call(u32 fn, u32 a0, u32 a1, u32 a2, u32 a3) { if (ui_hook_enable() < 0) return -1; return ui_call(fn, a0, a1, a2, a3); }
-/* Reset firmware auto-sleep / LCD power-save timers on NOVA input (v1.3 UI loop 0x000a35e4 -> 0x00345c60 is bypassed while S.open). */
+/* Reset the firmware's auto-sleep / LCD power-save timers on NOVA input: the UI loop's own call (0x000a35e4 -> 0x00345b80)
+ * is bypassed while S.open. Firmware 1.2 addresses and bytes, like the rest of the tree (mkv13 rewrites them for 1.3).
+ * Still built for 1.3 only: that is the only firmware it was tried on. */
 static void p_psave_poke(u32 now)
 {
 #if NOVA_FW == 13
     static u32 psave_t;
     static int psave_t_ok;
     if (psave_t_ok && (u32)(now - psave_t) < 500u) return;
-    if (p_peek32(0x000a35e4u) != 0xfb3cf2a2u || p_peek16(0x00345c60u) != 0xb570u) return;
-    if (p_ui_call(0x00345c60u | 1u, 0, 0, 0, 0) > 0) { psave_t = now; psave_t_ok = 1; }
+    if (p_peek32(0x000a35e4u) != 0xfaccf2a2u || p_peek32(0x00345b80u) != 0x4e8ab570u) return;   /* bl 0x345b80 | push {r4-r6,lr}; ldr r6, [pc, #0x228] */
+    if (p_ui_call(0x00345b80u | 1u, 0, 0, 0, 0) > 0) { psave_t = now; psave_t_ok = 1; }
 #else
     (void)now;
 #endif
@@ -612,7 +614,6 @@ static void nova_task(u32 exinf)
             if (disp_installed() && !disp_front() && disp_own()) { hash_valid = 0; dirty = 1; }   /* re-own (handed back by the dead-man / open refused) */
             if (cn_retry_pending && nova_fs_ok()) { cn_retry_pending = 0; hash_valid = 0; dirty = 1; }   /* transient FS-gate glyph miss: heal once card is free */
             if (dirty || menu_animating() || now - last_draw >= 1000u) {
-                if (now - last_draw >= 1000u) hash_valid = 0;
                 { extern void step_max(int, u32); u32 tr = sys_ticks(); menu_tick(now); render(); step_max(0, tr); } last_draw = now; dirty = 0; S.last_draw_ms = sys_ticks() - now;
                 if (!first_done) { first_done = 1; u32 d = sys_ticks() - now; nova_diag.first_ms_last = d; if (d > nova_diag.first_ms_max) nova_diag.first_ms_max = d; diag(EV_FIRST_FRAME, d); }
             }
@@ -620,9 +621,12 @@ static void nova_task(u32 exinf)
             if (menu_animating()) { int rem = 16 - (int)(sys_ticks() - now); dly_tsk(rem > 1 ? (u32)rem : 1u); }
             else dly_tsk(16);
         } else {
+            extern int feat_needs_fast_poll(void);
             if (!disp_owned()) ovl_tick(now);                           /* HUD elements once the screen is the firmware's again */
             { extern void g9g_stat_flush(void); g9g_stat_flush(); }   /* b42: G9STAT.BIN, only when the grain ran and the card is free */
-            dly_tsk(30);
+            int fast = p_recording() || s9_native_active() || S.raw_keys || cn_retry_pending || disp_owned()
+                    || !up_marked || nova_boot.stage < NB_READY || ucam_state() != UCAM_ST_OFF || feat_needs_fast_poll();
+            dly_tsk(fast ? 30u : 80u);
         }
     }
 }

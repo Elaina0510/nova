@@ -638,6 +638,8 @@ int livend_hud_text(char *b)
     return 1;
 }
 
+int livend_busy(void) { return nd_mode && (p_peek8(ME_ACTIVE_ADDR) == 1 || (nd_auto_st >= NDA_WAIT_REL && nd_auto_st <= NDA_WAIT_SHOT)); }
+
 void livend_poll(u32 now, int open)
 {
     u8 act = p_peek8(ME_ACTIVE_ADDR);

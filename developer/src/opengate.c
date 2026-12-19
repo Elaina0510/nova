@@ -209,6 +209,7 @@ int og_set(int mode)
 /* v13: feat.c calls this from the slow loop. In a stills dial the sensor window goes back to the camera's own bytes
  * (so every stills live view - P, M, A, whatever - is the stock path, no stretch); back in Creative Video it is written
  * from our variables again. */
+void og_refresh(int re_qid);
 void og_dial_changed(int dm)
 {
     (void)dm;
@@ -216,7 +217,8 @@ void og_dial_changed(int dm)
     int v = og_video_dial();
     if (v == og169_video) return;
     og169_video = v;
-    if (v) fh_write(); else for (u32 i = 0; i < 6; i++) og_put(FH_ADDR[i], FH_ORIG[i], 4);
+    if (v) { fh_write(); og_refresh(0); }
+    else { for (u32 i = 0; i < 6; i++) og_put(FH_ADDR[i], FH_ORIG[i], 4); og_refresh(0); }
 }
 /* re-write the sensor/window instructions from the variables (Ultraviolet toggle, USB tuning); not while recording */
 void og_uv_changed(void) { if (applied && kind >= 6 && !p_recording() && (kind == 8 ? (og169_video && og169_ok()) : fh_ok())) fh_write(); }

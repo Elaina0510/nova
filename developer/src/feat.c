@@ -432,6 +432,7 @@ void ecm_set(int on, int autoiso_only); void ecm_poll(void);
 void livend_set(int mode, int auto_on); void livend_poll(u32 now, int open); int livend_hud_text(char *b);
 int live_nd, live_nd_auto;
 static int og_suspended; static u8 og_resume_cnt;
+static u32 og_settle_at;
 /* b29: the Creative Video dial code differs per body - the GX85 (this build) reads 0x11, the GX80 value the upstream
  * code was written against is 0x0d, and 0x12 is M/stills. Every Open Gate mode test uses this one constant; while the
  * apply gate and the resume test disagreed, Open Gate suspended in stills and never came back on the dial return. */
@@ -1403,7 +1404,9 @@ void feat_autosave_tick(u32 now, int open)
     if (nova_raw_keys() & 0x03) as_key_t = now ? now : 1;               /* half / full press: the camera may write a file now */
     { static int was_open; if (nova_raw_keys() || (open && !was_open)) as_any_t = now ? now : 1;
       if (was_open && !open) { as_force = 1; as_change_t = 0; } was_open = open; }   /* b23: menu closed -> save now if anything changed */
-    if (!nova_running() || now - as_check_t < 500) return;
+    if (!nova_running()) return;
+    u32 interval = (!as_init || open || as_force || as_seen != as_written || (as_any_t && (u32)(now - as_any_t) < 6000u)) ? 500u : 5000u;
+    if (now - as_check_t < interval) return;
     as_check_t = now;
     int n = cfg_serialize(nova_scratch); u32 h = fnv(nova_scratch, n);
     if (!as_init) { as_init = 1; as_seen = as_written = h; return; }      /* the state right after start-up counts as saved */
@@ -1418,7 +1421,7 @@ void feat_autosave_tick(u32 now, int open)
  * settings (firmware apply chain in the UI task, g9cs_restore). Save: when the settings differ from the file for 10 s,
  * at most once a minute, with the NOVA.CFG rules (no menu, no recording, shooting screen, 4 s after a shutter press) and
  * the file gate (nova_fs_ok). Never in the first 20 s after NOVA came up (a reload may still be running). */
-int g9cs_init(void); int g9cs_current_crc(int with_slots, u32 *crc); u32 g9cs_file_crc(int slot); int g9cs_save(int slot, int with_slots); int g9cs_restore(int slot, int with_slots);
+int g9cs_init(void); int g9cs_payload_crc(int with_slots, u32 *crc); int g9cs_current_crc(int with_slots, u32 *crc); u32 g9cs_file_crc(int slot); int g9cs_save(int slot, int with_slots); int g9cs_restore(int slot, int with_slots);
 volatile int cs_auto_dbg[4];                                            /* reloads, saves, last result, last crc */
 static u32 cs_file, cs_t0, cs_diff_t, cs_save_t; static int cs_ok = -1;
 void feat_cs_boot(void)
@@ -1426,14 +1429,14 @@ void feat_cs_boot(void)
     cs_t0 = p_ticks(); if (!cs_t0) cs_t0 = 1; cs_ok = g9cs_init();
     if (cs_ok || !cfg.g9_cs_auto) return;
     u32 cur = 0; cs_file = g9cs_file_crc(cfg.g9_cs_slot);
-    if (cs_file && !g9cs_current_crc(cfg.g9_cs_cslots, &cur) && cur != cs_file) { cs_auto_dbg[2] = g9cs_restore(cfg.g9_cs_slot, cfg.g9_cs_cslots); cs_auto_dbg[0]++; }
+    if (cs_file && !g9cs_payload_crc(cfg.g9_cs_cslots, &cur) && cur != cs_file) { cs_auto_dbg[2] = g9cs_restore(cfg.g9_cs_slot, cfg.g9_cs_cslots); cs_auto_dbg[0]++; }
 }
 static void cs_auto_tick(u32 now, int open)
 {
     extern int nova_fs_ok(void); static u32 last;
-    if (!cfg.g9_cs_auto || cs_ok != 0 || !cs_t0 || now - cs_t0 < 20000u || now - last < 1000u) return;
+    if (!cfg.g9_cs_auto || cs_ok != 0 || !cs_t0 || now - cs_t0 < 20000u || now - last < 2500u) return;
     last = now;
-    u32 cur = 0; if (g9cs_current_crc(cfg.g9_cs_cslots, &cur)) return;
+    u32 cur = 0; if (g9cs_payload_crc(cfg.g9_cs_cslots, &cur)) return;
     cs_auto_dbg[3] = (int)cur;
     if (cur == cs_file) { cs_diff_t = 0; return; }
     if (!cs_diff_t) { cs_diff_t = now; return; }
@@ -1570,11 +1573,37 @@ void feat_init(void) { feat_defaults(); luts_scan(); user_looks_scan(); feat_loa
  * 7 whole feat_tick. */
 volatile u32 nova_step_max[8], nova_step_open[8];
 void step_max(int id, u32 t0) { extern int menu_is_open(void); u32 d = p_ticks() - t0; if (d > nova_step_max[id]) nova_step_max[id] = d; if (menu_is_open() && d > nova_step_open[id]) nova_step_open[id] = d; }
+int feat_needs_fast_poll(void)
+{
+    extern int livend_busy(void);
+    extern int snap_busy(void);
+    if (led_phase || feat_boot_chip_pending() || look_pending || og_is24() || og_settle_at) return 1;
+    if (snap_busy() || livend_busy()) return 1;
+    for (int c = 0; c < n_cubes && c < CUBE_CACHE; c++) if (!cube_cache_ok[c]) return 1;
+    return 0;
+}
 void feat_tick(u32 now, int open)
 {
     g9p_tick(now, open);   /* G9P */
     livend_poll(now, open);
     snap_poll(now, open);
+    { extern void og_dial_changed(int dm); og_dial_changed(0); }
+    /* Immediate dial-leave guard for 4:3 Open Gate + follow-up refresh 180 ms after dial transitions
+     * so neither 16:9 nor 4:3 latches a stale sensor/display window mid-transition. */
+    { static int og_v_last = -1; int og_v = og_video_ok();
+      if (!p_recording()) {
+          if (og_is24() && !og_v && og_aspect_want() != 0) {
+              og_set(0); og_suspended = 1; og_resume_cnt = 0;
+              og_refresh(0);
+              og_settle_at = (now + 180u) ? (now + 180u) : 1u;
+          }
+          if (og_v_last >= 0 && og_v != og_v_last && (og_is24() || og_suspended))
+              og_settle_at = (now + 180u) ? (now + 180u) : 1u;
+          if (og_settle_at && (int)(now - og_settle_at) >= 0) {
+              og_settle_at = 0; og_refresh(0);
+          }
+      } else { og_settle_at = 0; }
+      og_v_last = og_v; }
     /* b28: a film loaded or unloaded from the menu is applied HERE, after the menu let go of the screen; running the
      * apply inside the key handler killed the menu and the key hook on the GX85. */
     { extern int menu_compact(void); if (look_pending && (!open || menu_compact())) { look_pending = 0; feat_apply_look(); } }
@@ -1582,7 +1611,7 @@ void feat_tick(u32 now, int open)
     { static u32 key_t; if (nova_raw_keys()) key_t = now ? now : 1;      /* b24: card LUT tables built in the background */
       (void)key_t; if (!open) { u32 t0 = p_ticks(); cube_cache_step(); step_max(3, t0); } }   /* b26: never while a menu is open */
     { static u32 lt; if (nova_running() && now - lt >= 500) { lt = now; int l0 = i18n_lang(); i18n_tick(); if (i18n_lang() != l0) { extern void pages_lang_names(void); pages_lang_names(); } } }   /* phase 4: Auto follows the camera */
-    { static u32 rt; if (still_date && now - rt >= 1000) { rt = now; nova_rtc_ymd = p_rtc_ymd(); } }
+    { static u32 rt; if (still_date && now - rt >= 30000u) { rt = now; nova_rtc_ymd = p_rtc_ymd(); } }
     static u32 slow; if (now - slow >= 150) { slow = now; c24_poll();
         if (!c24_state_get() && cfg.c24 && cfg.c24 != 4) {             /* [video-fix] say why it was undone */
             int why = c24_reason_get(); cfg.c24 = 0;
@@ -1593,9 +1622,7 @@ void feat_tick(u32 now, int open)
         /* Keep user intent across mode-dial sweeps: temporarily remove Open Gate patches while preconditions
          * don't match (dial away from Video / 4K Photo / non-4K24p / non-4:3) and auto-resume once ready again. */
         if (!p_recording()) {
-            int dm = p_peek8(0x01f5d410u);
             og_mode_sync();
-            { extern void og_dial_changed(int dm); og_dial_changed(dm); }   /* v13: 16:9 sensor window only in Creative Video */
             /* b29: in a stills mode the Rec Format / Rec Quality values are only archived settings, so they still read
              * MP4 / 4K 24p and the 4128-wide readout kept cropping the still preview - the dial has to be part of it. */
             /* v11: the 16:9 kind (og_aspect_want() == 0) writes its own window/request and keeps the camera's capture
@@ -1609,8 +1636,8 @@ void feat_tick(u32 now, int open)
                 if (og_is24()) { og_set(0); if (og_video_ok()) og_refresh(0); }
                 og_suspended = 0; og_resume_cnt = 0;
             } else if (og_is24() && !pre_ok) {
-                og_set(0); og_suspended = 1; og_resume_cnt = 0;
-                if (og_video_ok()) { og_refresh(0); set_status(og_aspect_want() == 0x300u ? "Open gate paused (needs MP4 4K 24p & 16:9)" : "Open gate paused (needs MP4 4K 24p & 4:3)"); menu_toast(feat_status(), 2000); }
+                og_set(0); og_suspended = 1; og_resume_cnt = 0; og_refresh(0);
+                if (og_video_ok()) { set_status(og_aspect_want() == 0x300u ? "Open gate paused (needs MP4 4K 24p & 16:9)" : "Open gate paused (needs MP4 4K 24p & 4:3)"); menu_toast(feat_status(), 2000); }
             } else if (!og_is24() && og_suspended) {
                 if (og_video_ok() && pre_ok) {
                     if (++og_resume_cnt >= 2) {

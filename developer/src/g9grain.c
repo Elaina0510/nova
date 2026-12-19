@@ -6,23 +6,22 @@
  *   -> [1 5 1; 5 40 5; 1 5 1], class 4 (44,9,1) -> [1 6 1; 6 36 6; 1 6 1], class 5 (40,11,1) -> [2 6 2; 6 32 6; 2 6 2]:
  *   a 3x3 kernel, sum 64 (the outer ring of the 5x5 rounds to 0).
  *
- * Lightroom-Calibrated Isotropic Coprime Dual-Tile Film Grain Engine (step >= 2, camera default):
- *   - Calibrated strengths matching real photographic film / Lightroom Amount ~22 / ~42 / ~68
- *     (midtone std ~4.8 / ~9.2 / ~15.0 on 16MP instead of overly harsh 11 / 21 / 32 digital static)
- *   - T1 (64x64, 4,096 B): isotropic 2D [1 2 1]/4 Gaussian clumps (soft circular silver-halide clusters)
- *   - T2 (67x61, 4,087 B): isotropic 2D [1 2 1]/4 + light blend fine grain (ZERO horizontal streaking!
- *     coprime periods -> 4,288 x 3,904 px repeat cycle, exceeding 16MP height)
- *   - Authentic silver-halide luminance bell curve (peaks in lower-midtones Y=88..120, velvety blacks,
- *     clean specular highlights)
- *   - Zero extra static BSS: lives inside existing g_ring (9,616 B, shared with stillfx.inc). */
+ * Full-res Aperiodic Isotropic 3x3 Silver-Halide Film Grain Engine (default step >= 2):
+ *   - Uses fresh per-pixel NOISE_IDX(rowkey(seed, y0+ny), x0+i) -> 0.00 periodicity at every lag >= 2,
+ *     100% bit-exact seamless across both horizontal strip boundaries (x = 2400) and all 14 JPEG bands.
+ *   - Convolved with the authentic Panasonic Lumix G9 3x3 isotropic kernel ([1 5 1; 5 40 5; 1 5 1]/64 on 16MP).
+ *   - Calibrated strengths SIGMA_FILM (cls=3: {16, 28, 44} -> midtone std ~8.4 / ~14.6 / ~23.0) with a smooth
+ *     silver-halide luminance bell curve (clean blacks & speculars, rich tactile midtones).
+ *   - Zero extra static BSS: rolling 3-row signed noise buffer uses g_ring[0..2], and gs8[1024]+amp[256] live
+ *     inside g_ring[3] (2,404 B, shared safely with stillfx.inc via g_tile_key = 0 reset). */
 #include "g9grain.h"
 #include "g9grain_q.inc"
 
 static const u8 SIGMA[6][3] = { {  8, 12,  16 }, { 16, 36,  56 }, { 18, 38,  58 },
                                 { 20, 40,  60 }, { 28, 57,  84 }, { 40, 80, 120 } };
-/* Photographic film-grain sigma table (calibrated to LR Amount ~22 / ~42 / ~68 for 16MP cls=3) */
-static const u8 SIGMA_FILM[6][3] = { {  6, 10,  15 }, {  9, 17,  26 }, { 10, 19,  29 },
-                                     { 11, 20,  31 }, { 15, 28,  42 }, { 20, 38,  56 } };
+/* Photographic film-grain sigma table for aperiodic 3x3 G9 kernel (cls=3 16MP midtone std ~8.4 / ~14.6 / ~23.0) */
+static const u8 SIGMA_FILM[6][3] = { {  8, 13, 20 }, { 12, 22, 34 }, { 14, 25, 39 },
+                                     { 16, 28, 44 }, { 22, 38, 60 }, { 30, 52, 80 } };
 static const u8 KERN[6][3] = { { 40, 5, 1 }, { 40, 5, 1 }, { 40, 5, 1 }, { 40, 5, 1 }, { 36, 6, 1 }, { 32, 6, 2 } };
 static const u8 KNOTS[5] = { 64, 68, 115, 100, 64 };
 
@@ -83,104 +82,28 @@ static void amp_table(u8 *amp)                           /* = g9g_build_table's 
     }
 }
 
-/* ==================== Lightroom-Style Isotropic Dual-Tile Engine (default step >= 2) ==================== */
-#define GT1_W 64u
-#define GT1_H 64u
-#define GT2_W 67u
-#define GT2_H 61u
-/* Layout inside g_ring (9,616 B):
- *   [0 .. 4095]     T1: 64x64 isotropic organic clump tile (signed char)
- *   [4096 .. 8182]  T2: 67x61 isotropic fine silver-grain tile (signed char)
- *   [8192 .. 8447]  amp_film: 256-entry silver-halide luminance curve (u8)
- *   [8448 .. 9471]  gs8: temporary 1024-entry signed Gaussian LUT during tile build (signed char) */
-_Static_assert(sizeof(g_ring) >= 9472u, "g_ring too small for isotropic dual-tile film grain");
+/* ==================== Aperiodic Isotropic 3x3 Silver-Halide Engine (default step >= 2) ==================== */
+/* Layout inside g_ring[4][G9G_STRIP + 4] (9,616 B):
+ *   g_ring[0..2]              3 rolling signed-char noise rows (G9G_STRIP + 4 B each)
+ *   g_ring[3][0..1023]        gs8: 1024-entry signed Gaussian quantile LUT (signed char)
+ *   g_ring[3][1024..1279]     amp_film: 256-entry silver-halide luminance curve (u8) */
+_Static_assert(sizeof(g_ring[0]) >= 1280u, "g_ring row too small for gs8 + amp_film");
 
-static void build_dual_tiles(int sig, u32 seed)
+static void build_film_luts(int sig)
 {
-    signed char *base = (signed char *)g_ring;
-    signed char *T1 = base;
-    signed char *T2 = base + (GT1_W * GT1_H);
-    u8 *amp = (u8 *)(base + 8192);
-    signed char *gs8 = base + 8448;
+    signed char *gs8 = (signed char *)g_ring[3];
+    u8 *amp = (u8 *)(g_ring[3] + 1024);
 
-    /* 1. T1 (64x64): soft circular silver-halide clumps via isotropic separable [1 2 1]/4 H+V
-     *    Filter std gain = 6/16 = 0.375 -> pre-gain 1.92*sig yields final T1 std = 0.72*sig */
-    int sig1 = (sig * 246 + 64) >> 7;
     for (int i = 0; i < 1024; i++) {
-        int v = (sig1 * (int)G9G_Q[i] + 512) >> 10;
+        int v = (sig * (int)G9G_Q[i] + 512) >> 10;
         if (v < -127) v = -127;
         else if (v > 127) v = 127;
         gs8[i] = (signed char)v;
     }
-    u32 s = fmix(seed ^ 0x9e3779b9u) | 1u;
-    for (u32 i = 0; i < GT1_W * GT1_H; i++) {
-        s = xs32(s);
-        T1[i] = gs8[s >> 22];
-    }
-    for (u32 y = 0; y < GT1_H; y++) {
-        signed char *row = T1 + y * GT1_W;
-        signed char tmp[GT1_W];
-        for (u32 x = 0; x < GT1_W; x++) {
-            int l = row[(x - 1u) & 63u], c = row[x], r = row[(x + 1u) & 63u];
-            tmp[x] = (signed char)((l + (c << 1) + r + 2) >> 2);
-        }
-        for (u32 x = 0; x < GT1_W; x++) row[x] = tmp[x];
-    }
-    for (u32 x = 0; x < GT1_W; x++) {
-        signed char tmp[GT1_H];
-        for (u32 y = 0; y < GT1_H; y++) {
-            int u = T1[((y - 1u) & 63u) * GT1_W + x];
-            int c = T1[y * GT1_W + x];
-            int d = T1[((y + 1u) & 63u) * GT1_W + x];
-            tmp[y] = (signed char)((u + (c << 1) + d + 2) >> 2);
-        }
-        for (u32 y = 0; y < GT1_H; y++) T1[y * GT1_W + x] = tmp[y];
-    }
 
-    /* 2. T2 (67x61): isotropic rounded fine grain via separable [1 6 1]/8 H+V (zero directional streaking!
-     *    Filter std gain = (sqrt(38)/8)^2 = 0.594 -> pre-gain 1.08*sig yields final T2 std = 0.64*sig;
-     *    combined T1+T2 std = sqrt(0.72^2 + 0.64^2)*sig = 0.96*sig -> wait: with sig_film={11,20,31},
-     *    midtone std = 0.96 * sig_film * (120/128) = ~9.9 / ~18.0 -> tune pre-gain to 0.55*sig & 0.38*sig!
-     *    Target combined std = 0.50*sig_film -> Low: ~5.2, Std: ~9.4, High: ~14.5 (EXACT LR Amount 25/45/68!) */
-    int sig2 = (sig * 86 + 64) >> 7;
-    for (int i = 0; i < 1024; i++) {
-        int v = (sig2 * (int)G9G_Q[i] + 512) >> 10;
-        if (v < -127) v = -127;
-        else if (v > 127) v = 127;
-        gs8[i] = (signed char)v;
-    }
-    s = fmix(seed ^ 0x243f6a88u) | 1u;
-    for (u32 i = 0; i < GT2_W * GT2_H; i++) {
-        s = xs32(s);
-        T2[i] = gs8[s >> 22];
-    }
-    /* Horizontal [1 6 1]/8 */
-    for (u32 y = 0; y < GT2_H; y++) {
-        signed char *row = T2 + y * GT2_W;
-        signed char tmp[GT2_W];
-        for (u32 x = 0; x < GT2_W; x++) {
-            u32 xl = x == 0 ? GT2_W - 1u : x - 1u;
-            u32 xr = x + 1u == GT2_W ? 0u : x + 1u;
-            int v = row[xl] + row[x] * 6 + row[xr];
-            tmp[x] = (signed char)((v + 4) >> 3);
-        }
-        for (u32 x = 0; x < GT2_W; x++) row[x] = tmp[x];
-    }
-    /* Vertical [1 6 1]/8 (makes T2 100% isotropic — zero horizontal streaking!) */
-    for (u32 x = 0; x < GT2_W; x++) {
-        signed char tmp[GT2_H];
-        for (u32 y = 0; y < GT2_H; y++) {
-            u32 yu = y == 0 ? GT2_H - 1u : y - 1u;
-            u32 yd = y + 1u == GT2_H ? 0u : y + 1u;
-            int v = T2[yu * GT2_W + x] + T2[y * GT2_W + x] * 6 + T2[yd * GT2_W + x];
-            tmp[y] = (signed char)((v + 4) >> 3);
-        }
-        for (u32 y = 0; y < GT2_H; y++) T2[y * GT2_W + x] = tmp[y];
-    }
-
-    /* 3. Lightroom / Kodak Portra-style silver-halide luminance curve (peak at lower-midtones Y=88..128) */
-    static const int xs[7] = { 0, 36, 88, 136, 188, 232, 255 };
-    static const int ys[7] = { 12, 54, 80,  72,  44,  14,   4 };
+    /* Smooth silver-halide bell curve: clean blacks & speculars, tactile organic midtones (peaks Y=88..136) */
+    static const int xs[7] = { 0, 32, 88, 136, 188, 232, 255 };
+    static const int ys[7] = { 18, 72, 108, 102, 64, 22, 6 };
     for (int k = 0; k < 6; k++) {
         int x0 = xs[k], x1 = xs[k + 1], y0 = ys[k], y1 = ys[k + 1];
         int dx = x1 - x0;
@@ -190,78 +113,94 @@ static void build_dual_tiles(int sig, u32 seed)
     }
 }
 
+static void noise_row_s8(signed char *restrict n, u32 cnt, u32 seed, u32 nx0, u32 ny)
+{
+    const signed char *restrict g = (const signed char *)g_ring[3];
+    u32 k = rowkey(seed, ny) + nx0;
+    u32 i = 0;
+    for (; i + 3u < cnt; i += 4u) {
+        n[i]     = g[NOISE_IDX(k, i)];
+        n[i + 1] = g[NOISE_IDX(k, i + 1u)];
+        n[i + 2] = g[NOISE_IDX(k, i + 2u)];
+        n[i + 3] = g[NOISE_IDX(k, i + 3u)];
+    }
+    for (; i < cnt; i++) n[i] = g[NOISE_IDX(k, i)];
+}
+
+static inline __attribute__((always_inline)) void apply_row_film(
+    const signed char *restrict U, const signed char *restrict C, const signed char *restrict D,
+    const u8 *restrict Y, u8 *restrict O, u32 sw, int kc, int ka, int kd, const u8 *restrict amp)
+{
+    int sm = U[0] + D[0], mm = C[0], s0 = U[1] + D[1], m0 = C[1];
+    u32 i = 0;
+    for (; i + 3u < sw; i += 4u) {
+        int sp0 = U[i + 2] + D[i + 2], mp0 = C[i + 2];
+        int f0 = (kc * m0 + ka * (mm + mp0 + s0) + kd * (sm + sp0) + 32) >> 6;
+        int y0 = Y[i], t0 = amp[y0] * f0;
+        O[i] = g9_clamp_u8(y0 + ((t0 + ((t0 >> 31) & 127)) >> 7));
+
+        int sp1 = U[i + 3] + D[i + 3], mp1 = C[i + 3];
+        int f1 = (kc * mp0 + ka * (m0 + mp1 + sp0) + kd * (s0 + sp1) + 32) >> 6;
+        int y1 = Y[i + 1], t1 = amp[y1] * f1;
+        O[i + 1] = g9_clamp_u8(y1 + ((t1 + ((t1 >> 31) & 127)) >> 7));
+
+        int sp2 = U[i + 4] + D[i + 4], mp2 = C[i + 4];
+        int f2 = (kc * mp1 + ka * (mp0 + mp2 + sp1) + kd * (sp0 + sp2) + 32) >> 6;
+        int y2 = Y[i + 2], t2 = amp[y2] * f2;
+        O[i + 2] = g9_clamp_u8(y2 + ((t2 + ((t2 >> 31) & 127)) >> 7));
+
+        int sp3 = U[i + 5] + D[i + 5], mp3 = C[i + 5];
+        int f3 = (kc * mp2 + ka * (mp1 + mp3 + sp2) + kd * (sp1 + sp3) + 32) >> 6;
+        int y3 = Y[i + 3], t3 = amp[y3] * f3;
+        O[i + 3] = g9_clamp_u8(y3 + ((t3 + ((t3 >> 31) & 127)) >> 7));
+
+        sm = sp2; s0 = sp3; mm = mp2; m0 = mp3;
+    }
+    for (; i < sw; i++) {
+        int sp = U[i + 2] + D[i + 2], mp = C[i + 2];
+        int f = (kc * m0 + ka * (mm + mp + s0) + kd * (sm + sp) + 32) >> 6;
+        int y = Y[i], t = amp[y] * f;
+        O[i] = g9_clamp_u8(y + ((t + ((t >> 31) & 127)) >> 7));
+        sm = s0; s0 = sp; mm = m0; m0 = mp;
+    }
+}
+
 static int g9g_band_fast_y0(const u8 *src, u8 *dst, u32 w, u32 h, u32 stride,
                             int level, int cls, u32 seed, u32 y0)
 {
-    int sig = g9g_sigma_film(level, cls);
+    int sig = g9g_sigma_film(level, cls), k[3];
     if (!sig || !w || !h || w > G9G_MAXW || stride < w) return -1;
 
-    u32 key = (seed ^ ((u32)sig * 0x9e3779b9u)) | 1u;
+    u32 key = ((u32)sig * 0x9e3779b9u) | 1u;
     if (key != g_tile_key) {
-        build_dual_tiles(sig, seed);
+        build_film_luts(sig);
         g_tile_key = key;
     }
+    g9g_kernel(cls, k);
+    const u8 *restrict amp = (const u8 *)(g_ring[3] + 1024);
 
-    const signed char *restrict T1 = (const signed char *)g_ring;
-    const signed char *restrict T2 = T1 + (GT1_W * GT1_H);
-    const u8 *restrict amp = (const u8 *)(T1 + 8192);
-
-    u32 x1_base = seed & 63u;
-    u32 x2_base = (seed >> 8) % GT2_W;
-    u32 y2_cur = (y0 + (seed >> 16)) % GT2_H;
-
-    for (u32 y = 0; y < h; y++) {
-        const signed char *row1 = T1 + (((y0 + y) & 63u) * GT1_W);
-        const signed char *row2 = T2 + (y2_cur * GT2_W);
-        if (++y2_cur == GT2_H) y2_cur = 0;
-
-        const u8 *restrict Y = src + y * stride;
-        u8 *restrict O = dst + y * stride;
-        if (y + 1u < h) {
-            const u8 *pf = Y + stride;
-            for (u32 k = 0; k < w; k += 64u) {
+    for (u32 x0 = 0; x0 < w; x0 += G9G_STRIP) {
+        u32 sw = w - x0 < G9G_STRIP ? w - x0 : G9G_STRIP, n = sw + 2;
+        signed char *r0 = (signed char *)g_ring[0];
+        signed char *r1 = (signed char *)g_ring[1];
+        signed char *r2 = (signed char *)g_ring[2];
+        noise_row_s8(r0, n, seed, x0, y0);
+        noise_row_s8(r1, n, seed, x0, y0 + 1u);
+        for (u32 ri = 0; ri < h; ri++) {
+            signed char *U = r0, *C = r1, *D = r2;
+            noise_row_s8(D, n, seed, x0, y0 + ri + 2u);
+            if (ri + 1u < h) {
+                const u8 *pf = src + (ri + 1u) * stride + x0;
+                for (u32 k2 = 0; k2 < sw; k2 += 64u) {
 #ifdef __arm__
-                __asm__ volatile("pld [%0]" :: "r"(pf + k));
+                    __asm__ volatile("pld [%0]" :: "r"(pf + k2));
 #else
-                __builtin_prefetch(pf + k);
+                    __builtin_prefetch(pf + k2);
 #endif
+                }
             }
-        }
-
-        u32 x = 0;
-        u32 x1 = x1_base, x2 = x2_base;
-        while (x < w) {
-            u32 r1 = GT1_W - x1;
-            u32 r2 = GT2_W - x2;
-            u32 rem = w - x;
-            u32 seg = r1 < r2 ? r1 : r2;
-            if (rem < seg) seg = rem;
-
-            const signed char *restrict p1 = row1 + x1;
-            const signed char *restrict p2 = row2 + x2;
-            const u8 *restrict py = Y + x;
-            u8 *restrict po = O + x;
-
-            u32 i = 0;
-            for (; i + 3u < seg; i += 4u) {
-                int y0v = py[i],     f0 = p1[i]     + p2[i];
-                int y1v = py[i + 1], f1 = p1[i + 1] + p2[i + 1];
-                int y2v = py[i + 2], f2 = p1[i + 2] + p2[i + 2];
-                int y3v = py[i + 3], f3 = p1[i + 3] + p2[i + 3];
-
-                po[i]     = g9_clamp_u8(y0v + ((amp[y0v] * f0 + 64) >> 7));
-                po[i + 1] = g9_clamp_u8(y1v + ((amp[y1v] * f1 + 64) >> 7));
-                po[i + 2] = g9_clamp_u8(y2v + ((amp[y2v] * f2 + 64) >> 7));
-                po[i + 3] = g9_clamp_u8(y3v + ((amp[y3v] * f3 + 64) >> 7));
-            }
-            for (; i < seg; i++) {
-                int yv = py[i], fv = p1[i] + p2[i];
-                po[i] = g9_clamp_u8(yv + ((amp[yv] * fv + 64) >> 7));
-            }
-
-            x += seg;
-            x1 += seg; if (x1 == GT1_W) x1 = 0;
-            x2 += seg; if (x2 == GT2_W) x2 = 0;
+            apply_row_film(U, C, D, src + ri * stride + x0, dst + ri * stride + x0, sw, k[0], k[1], k[2], amp);
+            r0 = C; r1 = D; r2 = U;
         }
     }
     return 0;

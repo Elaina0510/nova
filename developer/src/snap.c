@@ -861,6 +861,7 @@ void snap_poll(u32 now, int menu_open)
 }
 
 int snap_drv_state(void) { return (int)drv_state; }
+int snap_busy(void) { return fn_pending_apply || fp_state != FP_IDLE || drv_state == SNAP_DRV_WAIT_MF || drv_state == SNAP_DRV_SEEKING; }
 
 /* ---------------- Fn shortcuts (UI task) ---------------- */
 int snap_fn_toggle(void)
