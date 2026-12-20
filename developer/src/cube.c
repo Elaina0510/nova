@@ -322,3 +322,38 @@ void cube_display_name(char *dst, const char *name)
     int j = 0; while (j < 8 && name[j] && name[j] != '.') { dst[j] = name[j]; j++; }
     dst[j] = 0;
 }
+
+static u32 rm_gx3, rm_gxl; static int rm_hits;
+static int root_cb(const u8 *e, u32 *ctx)
+{
+    (void)ctx; rm_hits++;
+    u32 attr = (u32)e[0x58] | (u32)e[0x59] << 8;
+    if (attr & 0x18) return 1;
+    char t[13]; int j = 0; while (j < 12 && e[j]) { t[j] = (char)e[j]; j++; } t[j] = 0;
+    if (j == 9 && upc((u8)t[0]) == 'L' && upc((u8)t[1]) == 'U' && upc((u8)t[2]) == 'T'
+        && t[3] >= '0' && t[3] <= '9' && t[4] >= '0' && t[4] <= '9'
+        && t[5] == '.' && upc((u8)t[6]) == 'G' && upc((u8)t[7]) == 'X' && t[8] == '3') {
+        int idx = (t[3] - '0') * 10 + (t[4] - '0');
+        if (idx >= 1 && idx <= 16) rm_gx3 |= 1u << idx;
+    } else if (j == 10 && upc((u8)t[0]) == 'L' && upc((u8)t[1]) == 'O' && upc((u8)t[2]) == 'O' && upc((u8)t[3]) == 'K'
+        && t[4] >= '0' && t[4] <= '9' && t[5] >= '0' && t[5] <= '9'
+        && t[6] == '.' && upc((u8)t[7]) == 'G' && upc((u8)t[8]) == 'X' && upc((u8)t[9]) == 'L') {
+        int idx = (t[4] - '0') * 10 + (t[5] - '0');
+        if (idx >= 1 && idx <= 12) rm_gxl |= 1u << idx;
+    }
+    return 1;
+}
+int cube_root_masks(u32 *gx3_mask, u32 *gxl_mask)
+{
+    void *vol = 0;
+    if (fs_get_volume(0, &vol) || !vol) return -1;
+    rm_gx3 = 0; rm_gxl = 0; rm_hits = 0;
+    int h = 0, h2 = 0, found = 0;
+    fs_find_spec s; s.path = "\\*.*"; s.flags = 3; s.max = 0; s.zero = 0; s.cb = (void *)root_cb; s.user = 0;
+    (void)fs_find(vol, &s, &h, 0, &found, 0, &h2);
+    fs_find_close(h, h2);
+    if (rm_hits <= 0) return -1;
+    if (gx3_mask) *gx3_mask = rm_gx3;
+    if (gxl_mask) *gxl_mask = rm_gxl;
+    return 0;
+}

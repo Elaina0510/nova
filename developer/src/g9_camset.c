@@ -78,16 +78,20 @@ extern char nova_scratch[];                             /* feat.c (feat.h NOVA_S
 #define undo ((u8 *)nova_scratch)                       /* build 3: shared file scratch (feat.h), saves 6 KiB of image */
 _Static_assert(6144 >= G9CS_MAX_FILE, "scratch too small");
 
+static const u32 CRC_NIB[16] = {
+    0x00000000u, 0x1db71064u, 0x3b6e20c8u, 0x26d930acu, 0x76dc4190u, 0x6b6b51f4u, 0x4db26158u, 0x5005713cu,
+    0xedb88320u, 0xf00f9344u, 0xd6d6a3e8u, 0xcb61b38cu, 0x9b64c2b0u, 0x86d3d2d4u, 0xa00ae278u, 0xbdbdf21cu
+};
 static u32 crc_upd(u32 c, const u8 *p, u32 n)
 {
     c = ~c;
-    while (n--) { c ^= *p++; for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1u))); }
+    while (n--) { u8 b = *p++; c = CRC_NIB[(c ^ b) & 15u] ^ (c >> 4); c = CRC_NIB[(c ^ (b >> 4)) & 15u] ^ (c >> 4); }
     return ~c;
 }
 static u32 crc_mem(u32 c, u32 addr, u32 n)        /* over firmware memory, byte reads */
 {
     c = ~c;
-    while (n--) { c ^= p_peek8(addr++); for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1u))); }
+    while (n--) { u8 b = p_peek8(addr++); c = CRC_NIB[(c ^ b) & 15u] ^ (c >> 4); c = CRC_NIB[(c ^ (b >> 4)) & 15u] ^ (c >> 4); }
     return ~c;
 }
 static int same_mem(u32 a, const u8 *b, u32 n) { for (u32 i = 0; i < n; i++) if (p_peek8(a + i) != b[i]) return 0; return 1; }
@@ -151,6 +155,20 @@ int g9cs_build(u8 *buf, u32 max, int with_slots)
     return (int)(sizeof(g9cs_hdr) + len);
 }
 /* b21 (F.43): CRC of the camera settings as they would be saved now (payload only: unchanged settings = same value) */
+int g9cs_payload_crc(int with_slots, u32 *crc)
+{
+    if (inited) return G9P_ERR_VERSION;
+    u32 len = expect_len(with_slots ? 1 : 0);
+    if (sizeof(g9cs_hdr) + len > sizeof filebuf) return G9P_ERR_ARG;
+    u8 *p = filebuf + sizeof(g9cs_hdr);
+    for (int i = 0; i < 5; i++) for (u32 j = 0; j < cur_regions[i].len; j++) *p++ = p_peek8(cur_regions[i].addr + j);
+    if (with_slots) {
+        region r[6];
+        for (int k = 0; k < 6; k++) { int c = slot_regions(k, r); for (int i = 0; i < c; i++) for (u32 j = 0; j < r[i].len; j++) *p++ = p_peek8(r[i].addr + j); }
+    }
+    *crc = crc_upd(0, filebuf + sizeof(g9cs_hdr), len);
+    return 0;
+}
 int g9cs_current_crc(int with_slots, u32 *crc)
 {
     if (inited) return G9P_ERR_VERSION;
@@ -224,17 +242,22 @@ int g9cs_check(int slot)
 }
 
 /* ---- apply (UI task) ---------------------------------------------------------------------------------------------------- */
+/* The settings block is the camera's own data, not a patch: these bytes are written directly, not with p_poke8. p_poke8
+ * notes every write into the firmware image ranges in the warm-restart journal (fw.c nj_note, unhook.h), this block included,
+ * and the next NOVA load "undid" the restore: each setting still at its restored value went back to what it was before
+ * (and one restore took ~90 journal entries, ~600 with the C slots, of the 878 there are). */
+static void put8(u32 a, u8 v) { *(volatile u8 *)a = v; }
 static u32 write_regions(const u8 *src, const region *r, int c, u8 *save, u32 pos)
 {
     for (int i = 0; i < c; i++) for (u32 j = 0; j < r[i].len; j++) {
         if (save) save[pos] = p_peek8(r[i].addr + j);
-        p_poke8(r[i].addr + j, src[pos]); pos++;
+        put8(r[i].addr + j, src[pos]); pos++;
     }
     return pos;
 }
 static void undo_regions(const region *r, int c, const u8 *save, u32 *pos)
 {
-    for (int i = 0; i < c; i++) for (u32 j = 0; j < r[i].len; j++) { p_poke8(r[i].addr + j, save[*pos]); (*pos)++; }
+    for (int i = 0; i < c; i++) for (u32 j = 0; j < r[i].len; j++) { put8(r[i].addr + j, save[*pos]); (*pos)++; }
 }
 /* runs in the UI task (queued with p_ui_call); buf = validated file image */
 int g9cs_commit_job(u32 bufa, u32 len, u32 with_slots, u32 unused)

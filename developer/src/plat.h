@@ -8,6 +8,7 @@ void *p_memset(void *d, int c, u32 n);
 u32   p_ticks(void);                         /* milliseconds */
 int   p_file_read(const char *path, void *dst, u32 max);     /* bytes or <0 */
 int   p_file_write(const char *path, const void *src, u32 len);
+int   p_file_write_all(const char *path, const void *src, u32 len);  /* b29b: chunks it (fs_write can come back short) */
 int   p_fopen(const char *path);                             /* one sequential read stream at a time: 0 = ok */
 int   p_fread(void *dst, u32 len); void p_fclose(void);
 int   p_fseek(u32 off);                                      /* position the open stream (from the start); 0 = ok */
@@ -36,6 +37,7 @@ void  p_block_flip(int on);
 /* shooting state (addresses from map/shooting-state.md): text of the current exposure etc. for NOVA's own info bar */
 int   p_plain_shooting(void);                                /* 1 = the camera shows its plain recording screen (no menu, no playback) */
 void  p_state_text(int what, char *dst);                     /* 0 mode, 1 shutter, 2 aperture, 3 EC, 4 shots/rec time, 5 clock */
+u32   p_rtc_ymd(void);                                       /* YYYYMMDD from camera RTC */
 int   p_recording(void); int p_battery_bars(void);
 void *p_scratch(u32 *len);                                   /* large work buffer (the band buffer); valid only between frames, NOVA task */
 int   p_arena_free(void);                                    /* 1 = the big work memory is ours to use: plain live view, not recording */

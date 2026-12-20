@@ -259,7 +259,7 @@ static u32 fmt_patched;
 static void fmt_force(int on)
 {
     const volatile u8 *p = (const volatile u8 *)UCAM_FMT_SITE;
-    if (on && !fmt_patched && p[0] == FMT_ORIG[0] && p[1] == FMT_ORIG[1] && p[2] == FMT_ORIG[2] && p[3] == FMT_ORIG[3]) {
+    if (on && p[0] == FMT_ORIG[0] && p[1] == FMT_ORIG[1] && p[2] == FMT_ORIG[2] && p[3] == FMT_ORIG[3]) {
         p_code_patch(UCAM_FMT_SITE, FMT_1080, 4); fmt_patched = 1;
     } else if (!on && fmt_patched) {
         if (p[0] == FMT_1080[0] && p[1] == FMT_1080[1] && p[2] == FMT_1080[2] && p[3] == FMT_1080[3]) p_code_patch(UCAM_FMT_SITE, FMT_ORIG, 4);
@@ -269,7 +269,7 @@ static void fmt_force(int on)
 static void hpd_force(int on)
 {
     const volatile u8 *p = (const volatile u8 *)UCAM_HPD_SITE;
-    if (on && !att_hpd_patched && p[0] == HPD_ORIG[0] && p[1] == HPD_ORIG[1] && p[2] == HPD_ORIG[2] && p[3] == HPD_ORIG[3]) {
+    if (on && p[0] == HPD_ORIG[0] && p[1] == HPD_ORIG[1] && p[2] == HPD_ORIG[2] && p[3] == HPD_ORIG[3]) {
         p_code_patch(UCAM_HPD_SITE, HPD_ON, 4); att_hpd_patched = 1;
     } else if (!on && att_hpd_patched) {
         if (p[0] == HPD_ON[0] && p[1] == HPD_ON[1] && p[2] == HPD_ON[2] && p[3] == HPD_ON[3]) p_code_patch(UCAM_HPD_SITE, HPD_ORIG, 4);
@@ -717,7 +717,8 @@ __attribute__((noinline, minsize)) static void heal_step(u32 t)                 
         heal_stage = 3; heal_t = t;
         if (att_on) {
             p_poke8(UCAM_FW_HDMI_HPD, 1);
-            att_hpd_patched = 0; hpd_force(1); fmt_patched = 0; fmt_force(1);   /* re-patch if a site was reverted */
+            hpd_force(1); fmt_force(1);   /* re-patch if a site was reverted. The "patched" flags are left alone: clearing them
+                                             here made the stop skip the restore, so both patches stayed in the firmware */
         }
         if (tvc_on) tvc_raise();
         lay_synced = 0; lay_tick = t - 1000u;

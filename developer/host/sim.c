@@ -76,6 +76,7 @@ int mg_lmonod_install(void) { return 0; } void mg_lmonod_remove(void) {} void mg
 static int c24s; int c24_set(int m) { c24s = m; return 0; } int c24_state_get(void) { return c24s; } void c24_poll(void) {} int c24_reason_get(void) { return 0; }
 int c24_fix_poll(void) { return 0; } char c24_fixed[40], c24_fix_path[40]; int c24_full; int c24_fw_raw(int on, int e) { (void)on; (void)e; return 0; }
 int sscan_set(u32 hz) { (void)hz; return 0; } void sscan_off(void) {} void sscan_poll(void) {} void ecm_set(int a, int b) { (void)a; (void)b; } void ecm_poll(void) {}
+void livend_set(int m, int a) { (void)m; (void)a; } void livend_poll(u32 now, int open) { (void)now; (void)open; } int livend_hud_text(char *b) { (void)b; return 0; }
 static int ucs; int ucam_init(void) { return 0; } int ucam_start_mjpeg(int a, u32 b) { (void)a; (void)b; ucs = 1; return 0; } int ucam_stop(void) { ucs = 0; return 0; }
 int ucam_state(void) { return ucs; } u32 ucam_frames(void) { return ucs ? 1234 : 0; } int ucam_last_err(void) { return 0; } void ucam_poll(void) {} int ucam_hud_on, ucam_ui_on;
 int pstyle_row_is_rom(int r) { (void)r; return 1; } int pstyle_install_curve(int r, const u8 *rec, int w) { (void)r; (void)rec; (void)w; return 0; }
@@ -84,6 +85,7 @@ int p_plain_shooting(void) { return 1; }
 int p_recording(void) { return 1; }
 int p_battery_bars(void) { return 2; }
 void p_state_text(int w, char *d) { static const char *v[] = {"M", "1/125", "F2.8", "+0.3", "00:01:24", "09:41"}; strcpy(d, v[w]); }
+u32 p_rtc_ymd(void) { return 20261215u; }
 int p_arena_free(void) { return 1; }
 u32 p_ip_calls(void) { return 1234; }
 static int overlay;

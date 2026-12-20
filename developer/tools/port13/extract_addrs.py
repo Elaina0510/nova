@@ -25,12 +25,16 @@ NONADDR = {
     0x550000, 0xab0000,                                          # pstyle fixed-point gains (16.16), not addresses
     0x3153434e, 0x30385847, 0x47444d4e,                          # magics
     0xa000a, 0x404040,                                           # emu.py: night-mode increment value, MMIO register value
+    0x7d0000, 0x1320000, 0x1500000,                              # NOVA's own image window (uh_nova / uh_persistent bounds):
+                                                                 # NOVA decides where it loads, not the firmware version
 }
 # per-file constants that are not firmware addresses (emulator scratch memory, region sizes) -- reviewed 21 Nov 2026
 NONADDR_AT = {('test/disp/emu_disp.py', 0x214000), ('test/disp/emu_disp.py', 0x143000), ('test/disp/emu_disp.py', 0x384000),
               ('test/disp/emu_disp.py', 0x7dd000), ('test/grain/test_g9g.py', 0x1f0000), ('test/grain/test_g9g.py', 0x1ff000),
               ('test/grain/test_g9g.py', 0x1f0001), ('test/video/emu_video.py', 0x16e360),   # bitrate value 1,500,000
-              ('host/sim.c', 0x1fffff)}
+              ('host/sim.c', 0x1fffff),
+              ('src/usbcam.c', 0x300000),                       # src_info bit 18|19 mask, not an address
+              ('src/unhook.h', 0x150000)}                       # NOVA image span in uh_target(), not an address
 SHIFT_RANGES = [(0x1071b0, 0x7dd2dc), (0x1d78544, 0x1dad000)]
 FW_RANGES = [(0x20000, 0x7dd2dc), (0x920000, 0x1520000), (0x1c00000, 0x8000000)]   # where a literal may be a fw address
 
@@ -120,6 +124,7 @@ def classify(rows):
         v, reg, ctx, f = r['value'], r['region'], r['ctx'], r['file']
         if reg in ('nova_own', 'mmio'): r['kind'] = 'noaddr'; r['why'] = reg; continue
         if r.get('slice'): r['kind'] = 'noaddr'; r['why'] = 'NONADDR list'; continue          # python slice bound (a length / file offset)
+        f = r['file'].replace('\\', '/')          # NONADDR_AT uses forward slashes; os.path.relpath gives '\' on Windows
         if (v & ~1) in NONADDR or v in NONADDR or (f, v) in NONADDR_AT: r['kind'] = 'noaddr'; r['why'] = 'NONADDR list'; continue
         if f.endswith('can.c') and re.fullmatch(r'0x[0-9A-F]{6}', r['text']): r['kind'] = 'noaddr'; r['why'] = 'can.c colour table'; continue
         if f.endswith('theme2_layout.inc'):
@@ -217,8 +222,9 @@ def collect(mod):
         p = os.path.join(mod, fn)
         if os.path.exists(p): files.append((p, fn))
     # version-independent by design (they hold the addresses of BOTH firmware versions): never extracted / rewritten
-    SKIP = ('src/fwid.h', 'src/fwdisp.c', 'fwdisp.ld')
-    files = [(p, rel) for p, rel in files if rel not in SKIP and not rel.startswith('test/fw/')]
+    SKIP = ('src/fwid.h', 'src/fwdisp.c', 'fwdisp.ld', 'src/unhook_tab.inc', 'tools/mksites.py')
+    files = [(p, rel) for p, rel in files
+             if rel.replace('\\', '/') not in SKIP and not rel.replace('\\', '/').startswith('test/fw/')]
     rows = []; texts = {}
     for p, rel in files:
         rs, t = scan_file(p, rel); rows += rs; texts[rel] = t

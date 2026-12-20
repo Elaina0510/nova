@@ -59,6 +59,10 @@ const glyph *i18n_glyph(const font *f, unsigned cp, const u8 **blob)
     }
     return 0;
 }
+/* b34: a pack whose advance is constant per font does not need to be looked up just to measure a line. The packs of
+ * NOVALANG.BIN live in RAM, so only the Chinese engine overrides this (cn_hooks.c); here it is always "measure the
+ * normal way". */
+int i18n_adv16(const font *f, unsigned cp) { (void)f; (void)cp; return 0; }
 /* ---- loading ---- */
 static const char LANG_PATH[] = "a:\\NOVALANG.BIN";
 #ifdef __arm__

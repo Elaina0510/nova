@@ -11,7 +11,8 @@
 #include "usbcam.h"
 #include "can.h"
 #include "fwid.h"                                  /* port13: firmware identity (v1.2 / v1.3 builds) */
-#include "g9ports.h"   /* G9P */
+#include "g9ports.h"
+#include "snap.h"   /* G9P */
 #include "s9menu.h"                                 /* S9: */
 #include "boot.h"
 #include "i18n.h"
@@ -25,7 +26,7 @@ void pages_init(void);
 #define KEY_SITE 0x1651da
 #define FW_REDRAW 0x002bd114u                  /* night 4: UI redraw request (menu handler tail), used at the hand-back */
 #define KEY_SCAN 0x164f82
-typedef struct { u32 magic, version, task_id, loops, frames, keys_seen, hook_ok, heartbeat, open, last_draw_ms, last_present_ms, err, raw_keys, scans, t_draw, t_present, t_flush, bands_sent, front, raw_keys_boot; } nova_state;
+typedef struct { u32 magic, version, task_id, loops, frames, keys_seen, hook_ok, heartbeat, open, last_draw_ms, last_present_ms, err, raw_keys, scans, t_draw, t_present, t_flush, bands_sent, front, raw_keys_boot, card_reads, bands_kept; } nova_state;
 #define S nova_S                           /* one unambiguous symbol name for the PC tools */
 static nova_state S;                       /* also read by the PC tools through the symbol file */
 nova_state *const nova_state_ptr = &S;
@@ -60,7 +61,10 @@ static void nj_note(u32 a, const u8 *b, u32 n, int code)
     }
     volatile nj_hdr *j = (volatile nj_hdr *)NJ_AT; u32 st = irq_lock();
     for (u32 i = j->n; i-- > 0; ) { volatile nj_ent *e = &j->e[i];
-        if (e->addr == a && e->len == n) { for (u32 k = 0; k < n; k++) e->mine[k] = b[k]; irq_restore(st); return; }
+        /* a write inside the newest entry that covers it only changes what NOVA's bytes are there. This used to need the
+         * same address AND length, which a byte never has once it was coalesced into an 8-byte entry below: every film
+         * change (feat.c fam_from_look, 5 x 0x13e bytes) added ~290 entries and the journal was full at the fourth */
+        if (a >= e->addr && a + n <= e->addr + e->len) { for (u32 k = 0; k < n; k++) e->mine[a - e->addr + k] = b[k]; irq_restore(st); return; }
         if (a < e->addr + e->len && e->addr < a + n) break;               /* overlaps an older entry: new entry (replayed first) */
     }
     if (j->n) { volatile nj_ent *e = &j->e[j->n - 1];                     /* coalesce sequential small writes (byte-wise tables) */
@@ -127,7 +131,19 @@ int p_file_write(const char *path, const void *src, u32 len)
 }
 int p_file_remove(const char *path) { if (!nova_fs_ok()) return -1; return ((int (*)(const char *))(0x2da8a6u | 1))(path) == 0 ? 0 : -1; }   /* fs_remove (map/system-api.md 4.3) */
 int p_fopen(const char *path) { if (!nova_fs_ok()) return -1; if (g_stream_open) { fs_close(&g_stream); g_stream_open = 0; } if (fs_open(&g_stream, path, 2, 0)) return -1; g_stream_open = 1; return 0; }
-int p_fread(void *dst, u32 len) { S.heartbeat = 0; disp_alive(); return g_stream_open ? fs_read(&g_stream, dst, len) : -1; }   /* long reads must not look like a dead task to the key hook */
+int p_file_write_all(const char *path, const void *src, u32 len)          /* b29b: fs_write is not guaranteed to take
+                                                                             * the whole buffer; 2048-byte steps keep every call
+                                                                             * inside one cluster and never look like a dead task */
+{
+    if (!nova_fs_ok()) return -1;
+    S.heartbeat = 0; disp_alive();
+    fs_file f; if (fs_open(&f, path, 1, 1)) return -1;
+    u32 off = 0;
+    while (off < len) { u32 want = len - off > 2048 ? 2048 : len - off;
+        int n = fs_write(&f, (const u8 *)src + off, want); if (n <= 0) break; off += (u32)n; S.heartbeat = 0; disp_alive(); }
+    fs_close(&f); S.heartbeat = 0; return (int)off;
+}
+int p_fread(void *dst, u32 len) { S.heartbeat = 0; disp_alive(); S.card_reads++; return g_stream_open ? fs_read(&g_stream, dst, len) : -1; }   /* long reads must not look like a dead task to the key hook */
 void p_fclose(void) { if (g_stream_open) { fs_close(&g_stream); g_stream_open = 0; } }
 /* fs_seek 0x317902: s64 (fs_file *, int unused, s64 off, int whence) -> new position, or r0 0x8000000d (map/system-api.md 4.2) */
 int p_fseek(u32 off)
@@ -149,20 +165,30 @@ int p_fsize(void)
 /* firmware variable pool 3 (map/system-api.md 2.2; owner: postboot2's movie/playback engine, 0x48400 bytes, about
  * 0x47d50 free in live view): ref_mpl 0x33c68 {wtskid, fmplsz, fblksz}, pget_mpl 0x2ea1c (never blocks), rel_mpl
  * 0x2f244. NOVA leases only while its menu is open, never while recording, and only if 128 KiB stay free after it. */
-static void *lease_p; static u32 lease_n;
+#define LEASE_MAX 4
+static void *lease_ps[LEASE_MAX]; static u32 lease_ns[LEASE_MAX];
 volatile u32 nova_lease_stats[4];                                         /* granted, refused, released, last fblksz */
 void *p_lease(u32 size)
 {
-    u32 r[3] = {0, 0, 0}; void *p = 0;
-    if (lease_p || st_recording()) { nova_lease_stats[1]++; return 0; }
+    u32 r[3] = {0, 0, 0}; void *p = 0; int s = -1;
+    for (int i = 0; i < LEASE_MAX; i++) if (!lease_ps[i]) { s = i; break; }
+    if (s < 0 || st_recording()) { nova_lease_stats[1]++; return 0; }
     if (p_call(0x33c68u | 1, 3, (u32)r, 0, 0) != 0) { nova_lease_stats[1]++; return 0; }
     nova_lease_stats[3] = r[2];
-    if (r[2] < size + 0x20000u) { nova_lease_stats[1]++; return 0; }
+    if (r[2] < size + 0x8000u) { nova_lease_stats[1]++; return 0; }
     if (p_call(0x2ea1cu | 1, 3, size, (u32)&p, 0) != 0 || !p) { nova_lease_stats[1]++; return 0; }
-    lease_p = p; lease_n = size; nova_lease_stats[0]++; return p;
+    lease_ps[s] = p; lease_ns[s] = size; nova_lease_stats[0]++; return p;
 }
-void p_unlease(void *p) { if (p && p == lease_p) { p_call(0x2f244u | 1, 3, (u32)p, 0, 0); lease_p = 0; lease_n = 0; nova_lease_stats[2]++; } }
-static void lease_forget(void) { lease_p = 0; lease_n = 0; }     /* warm restart: the kernel re-created the pools */
+void p_unlease(void *p)
+{
+    if (!p) return;
+    for (int i = 0; i < LEASE_MAX; i++) if (lease_ps[i] == p) {
+        p_call(0x2f244u | 1, 3, (u32)p, 0, 0);
+        lease_ps[i] = 0; lease_ns[i] = 0; nova_lease_stats[2]++;
+        return;
+    }
+}
+static void lease_forget(void) { for (int i = 0; i < LEASE_MAX; i++) { lease_ps[i] = 0; lease_ns[i] = 0; } }     /* warm restart: the kernel re-created the pools */
 #ifdef NOVA_TEST
 int p_screenshot(void)                       /* slim: developer tool, TEST build only */
 {
@@ -208,7 +234,7 @@ void key_after(u32 *ks)
         else if (raw & (K_UP | K_DOWN | K_LEFT | K_RIGHT)) { if (++rep_scans > 40 && (rep_scans % 9) == 0) q_push(raw & (K_UP | K_DOWN | K_LEFT | K_RIGHT)); }
         else rep_scans = 0;
         { int d = *(volatile i16 *)((u8 *)ks + 0x26) + *(volatile i16 *)((u8 *)ks + 0x2a);                 /* dials scroll the menu and are hidden from the camera */
-          if (d) q_push(menu_compact() ? (d > 0 ? K_RIGHT : K_LEFT) : (d > 0 ? K_DOWN : K_UP));   /* peek: the dial changes the value (Synchro Scan etc.) */
+          if (d) q_push(menu_compact() ? (d < 0 ? K_RIGHT : K_LEFT) : (d < 0 ? K_DOWN : K_UP));   /* peek: the dial changes the value (Synchro Scan etc.) */
           *(volatile i16 *)((u8 *)ks + 0x26) = 0; *(volatile i16 *)((u8 *)ks + 0x2a) = 0; }
         prev_raw = raw; ks[0] = 0; ks[1] = 0;                           /* the camera sees no buttons while the menu is open */
         replay_scans = 0; hold_scans = 0; combo_fired = 0;              /* natm2: a replay still pending from before NOVA opened is stale: it must
@@ -222,6 +248,7 @@ void key_after(u32 *ks)
      * the return to the S9 menu (the S.open path never counted it down) and was injected into the NEXT firmware screen
      * ~100-160 ms after it opened, confirming it (map/natmenu-fix.md §8). */
     if (s9_native_active()) { hold_scans = 0; combo_fired = 0; replay_scans = 0; if (inject_mask) { ks[0] |= inject_mask; ks[1] |= inject_mask; } prev_raw = raw; return; }
+    snap_key_filter(ks); raw = ks[0];
     /* S9: with the S9 menu on, a press of MENU on the recording screen (app 1; playback app id not mapped yet) opens NOVA's S9 menu instead of the
      * camera's (the firmware never sees the press); not during a hand-over to a firmware screen (MENU/SET is its SET) */
     /* build 3: when the open combo is "Hold MENU", MENU is decided on release instead: short = S9 menu, held = NOVA's own
@@ -287,15 +314,17 @@ u32 p_ip_calls(void) { return nova_ip_calls; }
 int p_arena_free(void) { return p_peek32(0x03c5b1f4) == 0x18 && !st_recording(); }      /* current memory mode (what memmode_get 0x2b6fca returns) == live view in recording mode */
 /* ---- native UI integration (native.c): calls in the UI task, Cinelike in the camera's own menu, an Fn button for NOVA ---- */
 int p_ui_call(u32 fn, u32 a0, u32 a1, u32 a2, u32 a3) { if (ui_hook_enable() < 0) return -1; return ui_call(fn, a0, a1, a2, a3); }
-/* Reset firmware auto-sleep / LCD power-save timers on NOVA input (v1.3 UI loop 0x000a35e4 -> 0x00345c60 is bypassed while S.open). */
+/* Reset the firmware's auto-sleep / LCD power-save timers on NOVA input: the UI loop's own call (0x000a35e4 -> 0x00345b80)
+ * is bypassed while S.open. Firmware 1.2 addresses and bytes, like the rest of the tree (mkv13 rewrites them for 1.3).
+ * Still built for 1.3 only: that is the only firmware it was tried on. */
 static void p_psave_poke(u32 now)
 {
 #if NOVA_FW == 13
     static u32 psave_t;
     static int psave_t_ok;
     if (psave_t_ok && (u32)(now - psave_t) < 500u) return;
-    if (p_peek32(0x000a35e4u) != 0xfb3cf2a2u || p_peek16(0x00345c60u) != 0xb570u) return;
-    if (p_ui_call(0x00345c60u | 1u, 0, 0, 0, 0) > 0) { psave_t = now; psave_t_ok = 1; }
+    if (p_peek32(0x000a35e4u) != 0xfaccf2a2u || p_peek32(0x00345b80u) != 0x4e8ab570u) return;   /* bl 0x345b80 | push {r4-r6,lr}; ldr r6, [pc, #0x228] */
+    if (p_ui_call(0x00345b80u | 1u, 0, 0, 0, 0) > 0) { psave_t = now; psave_t_ok = 1; }
 #else
     (void)now;
 #endif
@@ -363,11 +392,18 @@ void p_state_text(int what, char *d)
     case 5: { st_rtc_t t; st_rtc_get(&t); char *p = d; int hh = ((u8 *)&t)[4], mm = ((u8 *)&t)[5]; (void)hh; (void)mm; *p = 0; break; }
     }
 }
+u32 p_rtc_ymd(void)
+{
+    st_rtc_t t; st_rtc_get(&t);
+    if (t.year >= 2000 && t.year <= 2099 && t.mon >= 1 && t.mon <= 12 && t.day >= 1 && t.day <= 31)
+        return (u32)t.year * 10000u + (u32)t.mon * 100u + (u32)t.day;
+    return 20261215u;
+}
 /* ---- screen ---- */
 static u32 band[SCR_W * BAND_H] __attribute__((aligned(64)));   /* 138 KiB: the menu's band buffer; lent to HUD sprites while the menu is closed (ovl.c) */
 u32 *nova_band(u32 *len) { *len = sizeof band; return band; }
 void *p_scratch(u32 *len) { ovl_band_claim(); *len = sizeof band; return band; }
-static void osd_flush(u32 fb, int y0, int h) { for (int y = y0; y < y0 + h; y++) dcache_clean((void *)(fb + (u32)y * OSD_STRIDE), SCR_W * 4); }
+static __attribute__((noinline)) void osd_flush(u32 fb, int y0, int h) { for (int y = y0; y < y0 + h; y++) dcache_clean((void *)(fb + (u32)y * OSD_STRIDE), SCR_W * 4); }
 /* the buffer the LCD shows now (map/ui-osd-drawing.md): 0 if the firmware structures do not look as expected */
 static u32 osd_front(void)
 {
@@ -375,7 +411,7 @@ static u32 osd_front(void)
     u32 f = (p_peek16(scr + 0xe) == 1 ? p_peek32(scr + 0x10) : p_peek32(scr + 0x14)) & ~0x10000000u;
     return (f == OSD0 || f == OSD1) ? f : 0;
 }
-static u32 band_hash[SCR_H / BAND_H + 1], hash_front; static int hash_valid;
+static u32 band_hash[SCR_H / BAND_H + 1], hash_front; static int hash_valid, cn_retry_pending;
 /* one menu frame, band by band (night 4). While NOVA owns the screen (disp_own) the swap funnel is frozen: the buffer F
  * on the scan-out is never a GPU target and never leaves the scan-out, so NOVA writes only F, only the bands that changed.
  * Without the display hooks (refused on this firmware) the old fallback: write both buffers every time. */
@@ -386,14 +422,28 @@ static void render(void)
     if (!front && disp_installed()) return;                              /* not owned (open refused / being handed back): draw nothing */
     ovl_band_claim();
     if (!front || front != hash_front) hash_valid = 0;
+    extern int menu_prewarm(void) __attribute__((weak));
+    extern int menu_skip_hash(void) __attribute__((weak));
+    int dirty = hash_valid ? menu_dirty_top() : 0, bands_kept = 0;       /* b31: rows above this still hold the last frame */
+    int skip_hash = front && menu_skip_hash && menu_skip_hash();         /* shelf glide: bands always change, skip 311K-pixel FNV-1a */
+    if (!dirty && menu_prewarm && menu_prewarm()) {                      /* warm Chinese string/glyph cache offscreen so front updates all at once */
+        for (int y0 = 0; y0 < SCR_H; y0 += BAND_H) { g_band(band, y0, BAND_H); menu_draw(); }
+    }
     for (int y0 = 0, i = 0; y0 < SCR_H; y0 += BAND_H, i++) {
+        if (y0 + BAND_H <= dirty) { bands_kept++; continue; }            /* nothing there changed: keep the pixels, and band_hash[i] keeps describing them */
         t0 = sys_ticks();
         g_band(band, y0, BAND_H);
         menu_draw();
-        u32 hs = front ? g_band_hash() : 0; td += sys_ticks() - t0;
-        if (front && hash_valid && band_hash[i] == hs) continue;
+        if (skip_hash && i > 0) {
+            td += sys_ticks() - t0;
+            band_hash[i] = 0;
+        } else {
+            u32 hs = front ? g_band_hash() : 0; td += sys_ticks() - t0;
+            if (front && hash_valid && band_hash[i] == hs) continue;
+            band_hash[i] = hs;
+        }
         if (front) { disp_alive(); if (disp_front() != front) { hash_valid = 0; return; } }   /* handed back meanwhile (dead-man / watchdog): stop writing at once */
-        band_hash[i] = hs; sent++; t0 = sys_ticks();
+        sent++; t0 = sys_ticks();
         if (front) g_present((u32 *)front, 0, OSD_STRIDE, 0); else g_present((u32 *)OSD0, (u32 *)OSD1, OSD_STRIDE, 0);
         tp += sys_ticks() - t0; t0 = sys_ticks();
         if (front) osd_flush(front, y0, BAND_H); else { osd_flush(OSD0, y0, BAND_H); osd_flush(OSD1, y0, BAND_H); }
@@ -401,7 +451,11 @@ static void render(void)
     }
     hash_front = front; hash_valid = front != 0;
     nova_diag.renders++; { u32 d = sys_ticks() - tr0; if (d > nova_diag.render_ms_max) nova_diag.render_ms_max = d; }
-    S.frames++; S.t_draw = td; S.t_present = tp; S.t_flush = tf; S.bands_sent = sent; S.front = front;
+    S.frames++; S.t_draw = td; S.t_present = tp; S.t_flush = tf; S.bands_sent = sent; S.front = front; S.bands_kept = bands_kept;
+    extern int cn_take_io_miss(void) __attribute__((weak));
+    if (cn_take_io_miss && cn_take_io_miss()) cn_retry_pending = 1;
+    extern void cn_frame_end(void) __attribute__((weak));
+    if (cn_frame_end) cn_frame_end();
 }
 
 static int file_load(const char *path, u8 *dst, u32 max)
@@ -436,7 +490,7 @@ static void mailbox_service(void)
  *   4. "ready" written UP_SETTLE_MS after the bring-up finished with the HUD composing (b19; was READY_CONFIRM_MS = 10 s,
  *      so a normal power-off in between made the next start a false skip); stage READY still follows after 10 s.
  * The PC mailbox is served from the first moment (payload build), so a camera that never reaches step 1 stays reachable. */
-#define READY_STABLE_MS 600
+#define READY_STABLE_MS 150
 #define READY_CONFIRM_MS 10000
 #define UP_SETTLE_MS     2000              /* b19: NOVA.RUN "ready" this long after the bring-up (features applied), once the HUD composed a frame */
 #define UP_SETTLE_MAX_MS 5000              /* ... or this long after the bring-up without a composed frame */
@@ -458,7 +512,7 @@ static int fw_ready(void)
 static int key_hook_site_ok(void) { return p_peek32(KEY_SITE) == 0xfed2f7ffu; }   /* bl 0x164f82, original */
 int nova_running(void) { return nova_boot.stage >= NB_RUNNING && nova_boot.stage < NB_SKIPPED; }
 int feat_boot_chip_pending(void);
-static void boot_pump(void) { if (feat_boot_chip_pending()) {   /* b19: also before the HUD composes (installs it) */ for (int i = 0; i < 3; i++) { ovl_tick(sys_ticks()); boot_led_tick(sys_ticks()); dly_tsk(30); } } }   /* let the GUI task present a frame of the chip */
+static void boot_pump(void) { if (feat_boot_chip_pending()) { ovl_tick(sys_ticks()); boot_led_tick(sys_ticks()); dly_tsk(10); } }   /* fast single-frame pump */
 static void nova_bringup(int first)
 {
     nova_boot.stage = NB_INIT; nova_boot.t_init = sys_ticks(); boot_led(NB_INIT);
@@ -470,7 +524,7 @@ static void nova_bringup(int first)
     if (!first) { extern void can_lease_forget(void); lease_forget(); can_lease_forget(); }
     if (key_hook_site_ok()) S.hook_ok = (u32)install_key_hook();        /* original bytes checked (also after a warm restart) */
     else if (!first && (p_peek16(KEY_SITE) & 0xf800) == 0xf000) S.hook_ok = 1;   /* our own bl survived a warm restart */
-    boot_progress(2); boot_pump();
+    boot_progress(2);
     nova_boot.stage = NB_RUNNING; nova_boot.t_running = sys_ticks();
     if (first) feat_boot_apply();                                        /* settings from NOVA.CFG (feat.c: what is and is not re-applied) */
     boot_progress(3); boot_led(NB_RUNNING);                             /* done: "NOVA ready" chip, LED on for 0.6 s */
@@ -488,7 +542,7 @@ static void nova_task(u32 exinf)
         else disp_since = 0;
         if (fw_ready()) { if (!stable_since) stable_since = t ? t : 1; if (t - stable_since >= READY_STABLE_MS) break; }
         else stable_since = 0;
-        boot_led_tick(t); dly_tsk(20);
+        boot_led_tick(t); dly_tsk(10);
     }
     nova_boot.t_lv = sys_ticks();
     if (nova_boot.stage != NB_SAFE) {
@@ -514,14 +568,20 @@ static void nova_task(u32 exinf)
         if (nova_boot.stage == NB_RUNNING && now - nova_boot.t_running >= READY_CONFIRM_MS) {   /* stage READY (diagnostics) 10 s after RUNNING */
             nova_boot.stage = NB_READY; nova_boot.t_ready = now; boot_led(NB_READY); }
         boot_led_tick(now);
-        int had_input = 0;
+        int had_input = 0, nk = 0;
         while (q_tail != q_head) {
             u32 k = q_keys[q_tail % QN]; q_tail++;
             had_input = 1;
             if (k == 0x80000000u) { menu_open(); dirty = 1; continue; }
             if (k == 0x80000001u) { menu_open_classic(); dirty = 1; continue; }   /* S9: held MENU while the S9 style is on */
             if (k & 0x40000000u) { menu_touch((int)((k >> 12) & 0xfff), (int)(k & 0xfff), (int)((k >> 24) & 3)); dirty = 1; continue; }
-            menu_key(k, S.raw_keys); dirty = 1;
+            /* b33: one move per frame. Draining the whole queue made a held dial advance the list by several rows in a
+             * single frame, and every one of those rows had to be laid out and its glyphs fetched from the card -- the
+             * frame then cost three times the SD latency of one row and the motion still stuttered. The keys that are
+             * not taken yet stay in the queue (q_tail is given back), so a held dial scrolls at the rate the card can
+             * actually feed, one row per frame, instead of jumping and freezing. */
+            if (nk) { q_tail--; break; }
+            menu_key(k, S.raw_keys); dirty = 1; nk = 1;
         }
         if (had_input) p_psave_poke(now);
         if (s9_native_poll(now)) { menu_open(); S.open = 1; dirty = 1; }   /* S9: a firmware screen opened from the S9 menu has ended */
@@ -555,15 +615,21 @@ static void nova_task(u32 exinf)
             static int first_done;
             if (!was_open) first_done = 0;
             if (disp_installed() && !disp_front() && disp_own()) { hash_valid = 0; dirty = 1; }   /* re-own (handed back by the dead-man / open refused) */
+            if (cn_retry_pending && nova_fs_ok()) { cn_retry_pending = 0; hash_valid = 0; dirty = 1; }   /* transient FS-gate glyph miss: heal once card is free */
             if (dirty || menu_animating() || now - last_draw >= 1000u) {
-                if (now - last_draw >= 1000u) hash_valid = 0;
                 { extern void step_max(int, u32); u32 tr = sys_ticks(); menu_tick(now); render(); step_max(0, tr); } last_draw = now; dirty = 0; S.last_draw_ms = sys_ticks() - now;
                 if (!first_done) { first_done = 1; u32 d = sys_ticks() - now; nova_diag.first_ms_last = d; if (d > nova_diag.first_ms_max) nova_diag.first_ms_max = d; diag(EV_FIRST_FRAME, d); }
             }
-            was_open = 1; dly_tsk(16);
+            was_open = 1;
+            if (menu_animating()) { int rem = 16 - (int)(sys_ticks() - now); dly_tsk(rem > 1 ? (u32)rem : 1u); }
+            else dly_tsk(16);
         } else {
+            extern int feat_needs_fast_poll(void);
             if (!disp_owned()) ovl_tick(now);                           /* HUD elements once the screen is the firmware's again */
-            dly_tsk(30);
+            { extern void g9g_stat_flush(void); g9g_stat_flush(); }   /* b42: G9STAT.BIN, only when the grain ran and the card is free */
+            int fast = p_recording() || s9_native_active() || S.raw_keys || cn_retry_pending || disp_owned()
+                    || !up_marked || nova_boot.stage < NB_READY || ucam_state() != UCAM_ST_OFF || feat_needs_fast_poll();
+            dly_tsk(fast ? 30u : 80u);
         }
     }
 }
