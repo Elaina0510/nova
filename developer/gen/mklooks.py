@@ -90,6 +90,8 @@ def all_looks():
         out.append(dict(name=lk['name'][:20],desc=lk.get('desc','')[:70],rec=rec,fam=famb,has_fam=has,family_src=int(fsrc),
                         group=LOOK_GROUPS.index('Lumix-style') if lk['name'] in LL.LUMIX_STYLES else LOOK_GROUPS.index(lk['group']),
                         mono=1 if lk.get('mono') else 0,lut=-1,grain=0,var=[],lutname='',shelf='LUMIX',key=None,source=lk.get('source','')))
+        if out[-1]['mono']:   # B&W from the luma-only pack LUT, like L.Monochrome D: zero chroma gains leave a blue cast on the camera
+            out[-1].update(lut=by_name['Mono (luma only)'],lutname='Mono (luma only)')
     for d in out:
         d['desc']=d['desc'].replace('"',"'")
         assert len(d['name'])<=20 and len(d['desc'])<=70 and len(d['rec'])==42, d['name']
