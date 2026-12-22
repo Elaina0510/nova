@@ -1275,13 +1275,15 @@ static void film_card(int focus_card, int focus_ft, int pid)
         can_pose p = { cx * 256, HC_Y + 150, 150, home_spin.x, 256, 256, 0, 56 };
         can_shadow(cx, HC_Y + 150, can_width(150) * 6 / 10, 7 * 150 / 256 + 2, 150);
         can_draw(cfg.look, &p);
-        int y = HC_Y + 184; upper(b, film_brand(cfg.look), sizeof b);
+        /* the strength line must end inside the card zone (ch): at sy + 30 its baseline sat at HC_Y + 256, under the
+         * focus frame's bottom edge (HC_Y + ch - 2 .. ch); the block is moved up 10 px and tightened to end at ch - 10 */
+        int y = HC_Y + 174; upper(b, film_brand(cfg.look), sizeof b);
         g_textb_cfit(&F_XS, cx, y, b, C_ACCENT, 48, HC_W - 20);
         g_textb_cfit(&F_LG, cx, y + 28, film_name(cfg.look), C_TEXT, 0, HC_W - 20);
-        int n = 20, fw = 6, gap = 2, sw = n * (fw + gap) - gap, sx = cx - sw / 2, sy = y + 42, lit = (cfg.look_strength + 4) / 5;
+        int n = 20, fw = 6, gap = 2, sw = n * (fw + gap) - gap, sx = cx - sw / 2, sy = y + 40, lit = (cfg.look_strength + 4) / 5;
         for (int i = 0; i < n; i++) g_fill(sx + i * (fw + gap), sy, fw, 10, i < lit - 1 ? C_ACCENT2 : i == lit - 1 ? C_ACCENT : ui_gray(30));
         b[0] = 0; fmt_int(t, cfg.look_strength); s_cat(b, t); s_cat(b, tr("%  ·  LUT ")); s_cat(b, tr(cfg.lut ? "On" : "Off"));
-        g_textb_c(&F_SM, cx, sy + 30, b, C_TEXT2, 0);
+        g_textb_c(&F_SM, cx, HC_Y + ch - 10, b, C_TEXT2, 0);
     }
     if (focus_card) g_rframe(HC_X - 3, HC_Y - 3, HC_W + 6, ch + 3, 20, 2, C_ACCENT);
     ui_hit(HC_X, HC_Y, HC_W, ch, HT(T_CARD, 0), 0);
