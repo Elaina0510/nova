@@ -183,7 +183,9 @@ void feat_apply_look(void)
 /* ---------- stills grain (firmware's Rough-Monochrome grain stage, grain.c / map/grain-stage.md) ----------
  * Effective level: the Grain setting (Film default / Off / Low / Standard / High); "Film default" = the loaded film's
  * stock default (looks.c), off without a film. Code patches in the still path: installed only after the user loaded a
- * film or touched Grain in this session (never at start-up from NOVA.CFG), removed when the level becomes Off. */
+ * film or touched Grain in this session, or restored at start-up by feat_boot_apply() when a saved level is effective
+ * (grain_set() verifies the firmware bytes first and leaves it off with a status message otherwise); removed when the
+ * level becomes Off. */
 static int grain_session;
 int still_border, still_date, still_date_style, still_glow, still_glow_str = 1;
 static int look_pending;                                            /* b28 */
@@ -1565,6 +1567,7 @@ void feat_boot_apply(void)
       if (w_ss && !cfg.sscan) { if (n++) p = s_cat(p, ", "); p = s_cat(p, tr("Synchro Scan")); }
       if (n) { s_cat(p, tr(": not restored (camera not set for it)")); feat_note(boot_note, 5000); } }
     if (cfg_load_result < 0) feat_note(tr("NOVA.CFG damaged: defaults used"), 4000);
+    if (feat_grain_level() > 0) feat_grain_changed();                   /* stills grain: saved Grain setting / the film's default grain (as in YukinoWD nova-WD 1.0.5) */
 }
 void feat_init(void) { feat_defaults(); luts_scan(); user_looks_scan(); feat_load(); i18n_init(); ucam_init(); snap_init(); }
 /* b26: menu freezes on the camera (b25). Longest time each step of NOVA's loop took, with the menu open / closed, for USB
