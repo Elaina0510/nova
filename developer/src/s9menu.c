@@ -255,7 +255,7 @@ static const char *nova_value(const item *it, char *b)
     switch (it->type) {
     case IT_TOGGLE: return it->val && *it->val ? "ON" : "OFF";
     case IT_CHOICE: if (it->val && it->choices && *it->val >= 0 && *it->val < it->nch) return it->choices[*it->val]; return "";
-    case IT_INT: if (it->val) { int k = fmt_int(b, *it->val); if (it->unit) { b[k] = 0; s_cat(b, it->unit); } } return b;
+    case IT_INT: if (it->val) { int k = fmt_int(b, *it->val); if (it->unit) { b[k] = 0; s_cat_raw(b, it->unit); } } return b;
     case IT_INFO: case IT_ACTION: case IT_SUB: return it->info ? it->info(it) : "";
     }
     return "";
@@ -1131,16 +1131,16 @@ void s9_draw(void)
 /* ------------------------------------------------------------------ config */
 char *s9_cfg_save(char *p)
 {
-    p = s_cat(p, "s9.on="); p += fmt_int(p, s9_enabled); *p++ = '\n'; *p = 0;
-    p = s_cat(p, "s9.guide="); p += fmt_int(p, s9_guide); *p++ = '\n'; *p = 0;
-    p = s_cat(p, "s9.bar="); p += fmt_int(p, s9_bar); *p++ = '\n'; *p = 0;
-    p = s_cat(p, "s9.myflags="); p += fmt_int(p, my.flags); *p++ = '\n'; *p = 0;
-    p = s_cat(p, "s9.my=");
+    p = s_cat_raw(p, "s9.on="); p += fmt_int(p, s9_enabled); *p++ = '\n'; *p = 0;
+    p = s_cat_raw(p, "s9.guide="); p += fmt_int(p, s9_guide); *p++ = '\n'; *p = 0;
+    p = s_cat_raw(p, "s9.bar="); p += fmt_int(p, s9_bar); *p++ = '\n'; *p = 0;
+    p = s_cat_raw(p, "s9.myflags="); p += fmt_int(p, my.flags); *p++ = '\n'; *p = 0;
+    p = s_cat_raw(p, "s9.my=");
     for (int k = 0; k < my.count; k++) { if (k) *p++ = ','; p += fmt_int(p, my.key[k]); }
     *p++ = '\n'; *p = 0; return p;
 }
 static int keyis(const char *k, int n, const char *w) { int i = 0; for (; i < n; i++) if (k[i] != w[i]) return 0; return w[n] == 0; }
-static int num(const char **s) { int v = 0, neg = 0; if (**s == '-') { neg = 1; (*s)++; } while (**s >= '0' && **s <= '9') v = v * 10 + (*(*s)++ - '0'); return neg ? -v : v; }
+static int num(const char **s) { int v = 0, neg = 0; if (**s == '-') { neg = 1; (*s)++; } while (**s >= '0' && **s <= '9') { v = v < 100000000 ? v * 10 + (**s - '0') : 1000000000; (*s)++; } return neg ? -v : v; }
 int s9_cfg_line(const char *key, int n, const char *v)
 {
     if (n < 3 || key[0] != 's' || key[1] != '9' || key[2] != '.') return 0;

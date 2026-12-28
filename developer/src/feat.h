@@ -45,6 +45,7 @@ int  feat_look_defer_pending(void);
 void feat_apply_rec_limit(void);
 void feat_tick(u32 now_ms, int menu_open);         /* periodic work */
 /* HUD elements (ovl.c places them; each draws into its own sprite, local coordinates) */
+#define FEAT_CHIP_TEXT 80          /* size of the buffer handed to feat_chip_text */
 int  feat_chip_text(char *b);         /* 0 = nothing to show, 1 look status, 2 start-up message, 3 note */
 void feat_draw_chip(int w, int h, const char *text, int kind);
 u32  feat_guide_colour(void); int feat_guide_lines(int x0, int y0, int x1, int y1, int *a, int *b);

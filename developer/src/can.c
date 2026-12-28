@@ -90,7 +90,7 @@ static int pal_find(slot *c, int ramp, int lv)
     return best;
 }
 static int ink(int ramp, int level) { return pal_find(cur, ramp, LV12(level)); }
-static inline int wrap_u(int u) { return u < 0 ? u + TW : u >= TW ? u - TW : u; }
+static inline int wrap_u(int u) { if (u < 0 || u >= TW) { u %= TW; if (u < 0) u += TW; } return u; }   /* any width: the measured text may be a long translation */
 static void tex_put(int u, int v, int k, int cov)
 {
     if (cov <= 0 || v < 0 || v >= TH) return;

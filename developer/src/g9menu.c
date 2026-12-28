@@ -242,7 +242,7 @@ static const item it_fn[] = {
 const page g9p_pg_fn = {"NOVA Fn", IC_TOUCH_APP, it_fn, N(it_fn), fn_panel, "Which camera Fn button runs which NOVA function"};
 
 /* camera settings file */
-static void cs_path(char *b) { b[0] = 0; s_cat(b, "NOVACS"); b[6] = (char)('0' + cfg.g9_cs_slot / 10); b[7] = (char)('0' + cfg.g9_cs_slot % 10); b[8] = 0; s_cat(b, ".BIN"); }
+static void cs_path(char *b) { b[0] = 0; s_cat_raw(b, "NOVACS"); b[6] = (char)('0' + cfg.g9_cs_slot / 10); b[7] = (char)('0' + cfg.g9_cs_slot % 10); b[8] = 0; s_cat_raw(b, ".BIN"); }
 static int cs_ready(void) { static int r = 1; return once(&r, g9cs_init); }
 static void act_cs_save(const item *it)
 {

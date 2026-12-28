@@ -132,6 +132,7 @@ static int apply_blob(const char *path)
     if ((u32)n >= room) return -3;
     if (rd32(buf) != GXTH || (rd32(buf + 4) & 0xffff) != 1) return -2;
     u32 ne = rd32(buf + 8), nr = rd32(buf + 12), ds = rd32(buf + 16), crc = rd32(buf + 20);
+    if (ne > 4096 || nr > 16384 || ds < 4 || ds > (u32)n) return -2;
     u32 hdr = 24 + 24 * ne + 4 * nr;
     if (hdr + ds != (u32)n) return -2;
     u8 *data = buf + hdr;
@@ -139,9 +140,10 @@ static int apply_blob(const char *path)
     u32 base = (u32)data;
     for (u32 i = 0; i < nr; i++) {
         u32 o = rd32(buf + 24 + 24 * ne + 4 * i);
-        if (o + 4 > ds || (o & 3)) return -2;
+        if (o > ds - 4 || (o & 3) || *(u32 *)(data + o) >= ds) return -2;   /* the place and what it points to are both inside the data */
         *(u32 *)(data + o) += base;
     }
+    for (u32 i = 0; i < ne; i++) { const u8 *e = buf + 24 + 24 * i; if (rd32(e + 8) > ds || rd32(e + 4) > ds - rd32(e + 8) || (rd32(e + 4) & 3)) return -2; }
     pool_used = (pool_used + (u32)n + 15) & ~15u;
     for (u32 pass = 0; pass < 2; pass++)
         for (u32 i = 0; i < ne; i++) {
@@ -285,6 +287,25 @@ static u32 font_remove_ui(u32 a0, u32 a1, u32 a2, u32 a3)
     g_dcw = 0; g_font_state = 0;
     return 0;
 }
+/* every outline of both styles lies inside the file, and its path commands use exactly the coordinates it brings */
+static int dcw_check(const u8 *b, u32 n)
+{
+    u32 lo = r16a(b + 0x0c), hi = r16a(b + 0x0e);
+    if (lo > hi) return -1;
+    for (u32 st = 0; st < 2; st++) {
+        u32 t = r32a(b + 0x14 + 4 * st), cnt = hi - lo + 1;
+        if ((t & 3) || t > n || cnt > (n - t) / 4) return -1;
+        for (u32 i = 0; i < cnt; i++) {
+            u32 o = r32a(b + t + 4 * i), ns, nc, sum = 0; if (!o) continue;
+            if ((o & 1) || o > n || n - o < 8) return -1;
+            ns = r16a(b + o + 2); nc = r16a(b + o + 4);
+            if (ns > sizeof g_seg || nc > MAXC || ns + (ns & 1) + 2 * nc > n - o - 8) return -1;
+            for (u32 k = 0; k < ns; k++) { u8 c = b[o + 8 + k]; if (c == 2 || c == 4) sum += 2; else if (c == 10) sum += 4; else if (c == 12) sum += 6; else if (c) return -1; }   /* move, line, quad, cubic, close */
+            if (sum != nc) return -1;
+        }
+    }
+    return 0;
+}
 static int apply_font(void)
 {
     u8 *buf = pool + pool_used;
@@ -292,7 +313,7 @@ static int apply_font(void)
     int n = p_file_read(T2_DCW_PATH, buf, room);
     if (n < 0x20) return -2;
     if ((u32)n >= room) return -3;
-    if (rd32(buf) != 0x46574344u || rd32(buf + 0x1c) != (u32)n) return -2;
+    if (rd32(buf) != 0x46574344u || rd32(buf + 0x1c) != (u32)n || dcw_check(buf, (u32)n)) return -2;
     pool_used = (pool_used + (u32)n + 15) & ~15u;
     g_font_state = 1;
     if (p_ui_call((u32)font_install_ui | 1, (u32)buf, 0, 0, 0) < 0) { g_font_state = 0; return -5; }

@@ -142,7 +142,7 @@ static void guides_update(void)
 /* NOVA task, menu closed, every loop (~30 ms): decide what is visible, redraw what changed, let the HUD write it */
 void ovl_tick(u32 now)
 {
-    char t[80]; int k = feat_chip_text(t);
+    char t[FEAT_CHIP_TEXT]; int k = feat_chip_text(t);
     int feat_boot_chip_pending(void);
     int want_any = k || feat_boot_chip_pending() || cfg.guides || cfg.rec_frame2 || cfg.safe;
     if (!ready || !hud_installed()) { if (!want_any || !ovl_init()) return; }

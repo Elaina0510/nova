@@ -26,7 +26,12 @@ int  menu_compact(void);                                 /* peek mode: one line,
 int  menu_dirty_top(void);                             /* b31: first row that may have changed this frame (0 = all) */
 void menu_touch(int x, int y, int state);               /* LCD coordinates 720x480; 1 press, 3 move, 2 release */
 void menu_run_app(void (*draw)(int x, int y, int w, int h, u32 now), int (*key)(u32 pressed));   /* key returns 0 to exit */
-int  fmt_int(char *d, int v); int fmt_hex(char *d, u32 v, int digits); char *s_cat(char *d, const char *s);
+int  fmt_int(char *d, int v); int fmt_hex(char *d, u32 v, int digits);
+/* s_cat appends to a char array and never writes past it (a cut keeps whole UTF-8 characters); texts come from the language
+ * pack and from names on the card, so their length is not NOVA's to choose. It does not compile for a pointer: use s_catn
+ * with the end of the buffer there. s_cat_raw has no limit: only for text of a known length. */
+char *s_catn(char *d, const char *s, const char *end); char *s_cat_raw(char *d, const char *s);
+#define s_cat(d, s) s_catn((d), (s), (d) + sizeof(d) + 0 * sizeof(char[__builtin_types_compatible_p(__typeof__(d), char *) ? -1 : 1]))
 /* added by the restyle */
 extern int ui_lut_strength;                              /* Live LUT strength 0..100 (shown and previewed; feat.c should blend the table by it) */
 extern int menu_smooth;                                  /* kept for compatibility (animations are always on now) */

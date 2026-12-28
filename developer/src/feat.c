@@ -75,7 +75,7 @@ static void user_looks_scan(void)
         look *L = &user_looks[n_user_looks]; char *nm = user_names[n_user_looks];
         for (int k = 0; k < 16; k++) nm[k] = (char)b[4 + k]; nm[16] = 0; if (!nm[0]) { nm[0] = 'L'; nm[1] = 'o'; nm[2] = 'o'; nm[3] = 'k'; nm[4] = 0; }
         L->name = nm; L->desc = "Look file from the card"; for (int k = 0; k < 42; k++) L->rec[k] = b[20 + k];
-        L->has_fam = 0; L->family_src = -1; L->group = 255; L->mono = 0; user_sat[n_user_looks] = (short)(b[62] | b[63] << 8); n_user_looks++;
+        L->has_fam = 0; L->family_src = -1; L->group = 255; L->mono = 0; { int s = (short)(b[62] | b[63] << 8); user_sat[n_user_looks] = (short)(s < 0 ? 0 : s > 400 ? 400 : s); } n_user_looks++;
     }
 }
 int mixer_active(void) { const int *p = &cfg.cm_s0; for (int i = 0; i < 16; i++) if (p[i]) return 1; return 0; }
@@ -467,8 +467,8 @@ static void gate_apply(void)
     if (cur == want) { if (!want && !cfg.c24) set_status("Open gate off"); return; }
     int r = og_set(want);
     if (r < 0) { og_suspended = 0; og_resume_cnt = 0; msg[0] = 0; char *q = s_cat(msg, tr(cfg.c24 == 4 ? "4K 24p: " : "Open gate: "));
-        if (r == -6) s_cat(q, og_aspect_want() == 0x300u ? "set the camera's Aspect Ratio to 16:9 first" : "set the camera's Aspect Ratio to 4:3 first");
-        else s_cat(q, ERR[-r <= 11 && ERR[-r][0] ? -r : 1]);
+        if (r == -6) s_catn(q, og_aspect_want() == 0x300u ? "set the camera's Aspect Ratio to 16:9 first" : "set the camera's Aspect Ratio to 4:3 first", msg + sizeof msg);
+        else s_catn(q, ERR[-r <= 11 && ERR[-r][0] ? -r : 1], msg + sizeof msg);
         if (cfg.c24 == 4) cfg.c24 = 0; else cfg.open_gate = 0;
         set_status(msg); return; }
     og_suspended = 0; og_resume_cnt = 0;
@@ -601,7 +601,7 @@ void feat_apply_sscan(void)
 int feat_sscan_text(char *b)                     /* "SS 50.00 Hz"; 0 = off */
 {
     if (!cfg.sscan) { b[0] = 0; return 0; }
-    char *p = s_cat(b, "SS "); p += fmt_int(p, cfg.sscan_hz / 100); *p++ = '.'; *p++ = (char)('0' + cfg.sscan_hz / 10 % 10); *p++ = (char)('0' + cfg.sscan_hz % 10); s_cat(p, " Hz");
+    char *p = s_cat_raw(b, "SS "); p += fmt_int(p, cfg.sscan_hz / 100); *p++ = '.'; *p++ = (char)('0' + cfg.sscan_hz / 10 % 10); *p++ = (char)('0' + cfg.sscan_hz % 10); *p = 0; s_cat_raw(p, " Hz");
     return 1;
 }
 /* USB webcam (usbcam.c, map/webcam.md): the firmware's Wi-Fi live-view JPEG pipeline without Wi-Fi, frames pulled by
@@ -619,10 +619,10 @@ void feat_webcam_toggle(void)
 const char *feat_webcam_text(void)
 {
     static char b[48]; char *p = b; b[0] = 0; int st = ucam_state();
-    if (st == UCAM_ST_RUN) { p = s_cat(p, tr("Running  ")); p += fmt_int(p, (int)ucam_frames()); s_cat(p, tr(" frames")); }
-    else if (st == UCAM_ST_STOPPING) s_cat(p, tr("Stopping"));
-    else if (ucam_last_err()) { p = s_cat(p, tr("Off  (error ")); p += fmt_int(p, ucam_last_err()); s_cat(p, ")"); }
-    else s_cat(p, tr("Off"));
+    if (st == UCAM_ST_RUN) { p = s_catn(p, tr("Running  "), b + sizeof b - 16); p += fmt_int(p, (int)ucam_frames()); s_catn(p, tr(" frames"), b + sizeof b); }
+    else if (st == UCAM_ST_STOPPING) s_catn(p, tr("Stopping"), b + sizeof b - 16);
+    else if (ucam_last_err()) { p = s_catn(p, tr("Off  (error "), b + sizeof b - 16); p += fmt_int(p, ucam_last_err()); s_catn(p, ")", b + sizeof b); }
+    else s_catn(p, tr("Off"), b + sizeof b - 16);
     return b;
 }
 int feat_webcam_running(void) { return ucam_state() != UCAM_ST_OFF; }
@@ -706,7 +706,7 @@ void feat_ip_edit(u8 *image, u32 type)
 }
 #define LUT_REC 2212
 static const char LUT_PATH[] = "a:\\NOVALUTS.BIN";
-static void luts_scan_card(void); static void cube_cache_reset(void);
+static void luts_scan_card(void); static void lut_entry_check(int i); static void cube_cache_reset(void);
 /* b29: the pack is 326 records of 2212 bytes (721 KB) and only the first 20 bytes of each are used as a name/group, so
  * reading it takes 2.9 s of the 3.3 s bring-up. The same names are therefore cached in a small side file: written once
  * after a full scan and reused on every later start. The pack's record count is encoded in the side file's NAME
@@ -758,13 +758,18 @@ static void luts_scan(void)                       /* names and groups of every L
         }
     }
     p_fclose(); }
-    n_pack_luts = n_luts;
-    n_pack_luts = n_luts;
+    n_pack_luts = n_luts; for (int i = 0; i < n_luts; i++) lut_entry_check(i);
     for (int i = 0; i < N_VLOG_LUTS && n_luts < MAXLUT; i++) { const char *q = vlog_lut_name[i]; int k = 0; for (; q[k] && k < 19; k++) lut_name[n_luts][k] = q[k]; lut_name[n_luts][k] = 0; lut_group[n_luts] = 0; n_luts++; }
     luts_scan_card();
 }
 /* b21 (D.24): only the card part (.GX3 files and \LUTS\*.cube) again: cheap (16 opens + one directory listing); run at
  * start, when the card comes back and when NOVA's menu opens. Keeps the selected card LUT only if its name is unchanged. */
+/* names and groups come from files: a line break would add lines to NOVA.CFG, '|' separates names there, the group is an index */
+static void lut_entry_check(int i)
+{
+    for (int k = 0; k < 19; k++) { u8 c = (u8)lut_name[i][k]; if (!c) break; if (c < 32 || c == 127 || c == '|') lut_name[i][k] = '_'; }
+    lut_name[i][19] = 0; if (lut_group[i] >= N_LUT_GROUPS) lut_group[i] = 0;
+}
 static void luts_scan_card(void)
 {
     n_luts = n_pack_luts + N_VLOG_LUTS; if (n_luts > MAXLUT) n_luts = MAXLUT;
@@ -784,6 +789,7 @@ static void luts_scan_card(void)
     u32 wl; void *cube_work = p_scratch(&wl);                           /* the renderer's band buffer: free between frames */
     first_cube = n_luts; n_cubes = cube_list(cube_names, MAXCUBE, cube_work, wl); if (n_cubes < 0) n_cubes = 0;
     for (int i = 0; i < n_cubes && n_luts < MAXLUT; i++) { cube_display_name(lut_name[n_luts], cube_names[i]); lut_group[n_luts] = LUT_GROUP_CARD; n_luts++; }
+    for (int i = first_gx3; i < n_luts; i++) lut_entry_check(i);
 }
 static void luts_rescan_card(void)                /* keeps a selected card LUT only if the same name is still there */
 {
@@ -1212,20 +1218,21 @@ int feat_boot_chip(int *kind, int *alpha)                  /* 0 = nothing; kind 
 int feat_sscan_text(char *b);
 int feat_chip_text(char *b)
 {
+    const char *const end = b + FEAT_CHIP_TEXT;
     u32 now = p_ticks(); b[0] = 0;
     { int k, a; if (feat_boot_chip(&k, &a)) {
-        if (k == 5) { s_cat(b, tr("NOVA")); b[4] = (char)('0' + bc_steps); b[5] = (char)('a' + a); b[6] = 0; return 5; }   /* hidden chars: redraw per step / frame */
-        s_cat(b, tr("NOVA ready"));                        /* the HUD chip slot is 176 px wide: no room for a hint */
+        if (k == 5) { s_catn(b, tr("NOVA"), end); b[4] = (char)('0' + bc_steps); b[5] = (char)('a' + a); b[6] = 0; return 5; }   /* hidden chars: redraw per step / frame */
+        s_catn(b, tr("NOVA ready"), end);                        /* the HUD chip slot is 176 px wide: no room for a hint */
         return 6 | (a << 8); } }
-    if (note_until && (int)(now - note_until) < 0) { s_cat(b, note_txt); return 3; }
+    if (note_until && (int)(now - note_until) < 0) { s_catn(b, note_txt, end); return 3; }
     note_until = 0;
     if (livend_hud_text(b)) return 1;
     if (snap_hud_text(b)) return 1;
-    if (cfg.hud && cfg.sscan) { feat_sscan_text(b); if (cfg.look) { s_cat(b, "  ·  "); s_cat(b, look_get(cfg.look)->name); } return 1; }   /* Synchro Scan first: the camera shows the standard Tv */
+    if (cfg.hud && cfg.sscan) { feat_sscan_text(b); if (cfg.look) { s_catn(b, "  ·  ", end); s_catn(b, look_get(cfg.look)->name, end); } return 1; }   /* Synchro Scan first: the camera shows the standard Tv */
     if (cfg.hud && (cfg.look || (cfg.lut > 0 && cfg.lut <= n_luts) || tone_active() || cfg.rec_limit_off)) {
-        s_cat(b, cfg.look ? look_get(cfg.look)->name : (tone_active() ? "Tone" : "")); if (cfg.look && tone_active()) s_cat(b, tr(" +tone"));
-        if (cfg.lut > 0 && cfg.lut <= n_luts) { if (b[0]) s_cat(b, "  ·  "); s_cat(b, tr("LUT ")); s_cat(b, lut_name[cfg.lut - 1]); }
-        if (cfg.rec_limit_off) s_cat(b, b[0] ? "  ·  no limit" : "No limit");
+        s_catn(b, cfg.look ? look_get(cfg.look)->name : (tone_active() ? "Tone" : ""), end); if (cfg.look && tone_active()) s_catn(b, tr(" +tone"), end);
+        if (cfg.lut > 0 && cfg.lut <= n_luts) { if (b[0]) s_catn(b, "  ·  ", end); s_catn(b, tr("LUT "), end); s_catn(b, lut_name[cfg.lut - 1], end); }
+        if (cfg.rec_limit_off) s_catn(b, b[0] ? "  ·  no limit" : "No limit", end);
         return 1;
     }
     return 0;
@@ -1338,10 +1345,10 @@ char nova_scratch[NOVA_SCRATCH] __attribute__((aligned(4)));
 static const char CFG_PATH[] = "a:\\NOVA.CFG", NEW_PATH[] = "a:\\NOVA.NEW";
 static const char CFG_HEAD[] = "# NOVA settings v2: written by NOVA automatically. One key per line; unknown keys are ignored; delete the file for defaults.\n";
 static u32 fnv(const char *b, int n) { u32 h = 0x811c9dc5u; for (int i = 0; i < n; i++) h = (h ^ (u8)b[i]) * 0x01000193u; return h; }
-static char *put_kv(char *p, const char *k, int v) { p = s_cat(p, k); *p++ = '='; p += fmt_int(p, v); *p++ = '\n'; *p = 0; return p; }
+static char *put_kv(char *p, const char *k, int v) { p = s_cat_raw(p, k); *p++ = '='; p += fmt_int(p, v); *p++ = '\n'; *p = 0; return p; }
 static int cfg_serialize(char *buf)
 {
-    char *p = buf; *p = 0; p = s_cat(p, CFG_HEAD);
+    char *p = buf; *p = 0; p = s_cat_raw(p, CFG_HEAD);
     int lut_saved = cfg.lut;
     int auto_active = (auto_look && cfg.lut == auto_lut);
     int comp_off = (auto_look && !auto_active && cfg.lut == 0);
@@ -1353,18 +1360,18 @@ static int cfg_serialize(char *buf)
 #define X(k, var, lo, hi, def) p = put_kv(p, #k, var);
     EXTRA_ITEMS(X)
 #undef X
-    if (cfg.lut > 0 && cfg.lut <= n_luts) { p = s_cat(p, "lutname="); p = s_cat(p, lut_name[cfg.lut - 1]); *p++ = '\n'; *p = 0; }   /* the LUT list depends on the card: found again by name */
+    if (cfg.lut > 0 && cfg.lut <= n_luts) { p = s_cat_raw(p, "lutname="); p = s_cat_raw(p, lut_name[cfg.lut - 1]); *p++ = '\n'; *p = 0; }   /* the LUT list depends on the card: found again by name */
     { static const char H[] = "0123456789ABCDEF";                    /* favourites: film bitfield + LUT names, before the (guarded) base lines */
-      if (film_fav0) { p = s_cat(p, "favfilm0=1\n"); }
-      p = s_cat(p, "favfilm="); for (int i = 0; i < FILM_FAV_BYTES; i++) { *p++ = H[film_fav[i] >> 4]; *p++ = H[film_fav[i] & 15]; } *p++ = '\n'; *p = 0;
-      if (n_lut_fav > 0 && p < buf + NOVA_SCRATCH - 700) { p = s_cat(p, "favlut=");
+      if (film_fav0) { p = s_cat_raw(p, "favfilm0=1\n"); }
+      p = s_cat_raw(p, "favfilm="); for (int i = 0; i < FILM_FAV_BYTES; i++) { *p++ = H[film_fav[i] >> 4]; *p++ = H[film_fav[i] & 15]; } *p++ = '\n'; *p = 0;
+      if (n_lut_fav > 0 && p < buf + NOVA_SCRATCH - 700) { p = s_cat_raw(p, "favlut=");
           for (int i = 0; i < n_lut_fav && p < buf + NOVA_SCRATCH - 300; i++) { if (i) *p++ = '|'; for (const char *q = lut_fav[i]; *q; q++) *p++ = *q; }
           *p++ = '\n'; *p = 0; } }
-    if (n_rec > 0) { p = s_cat(p, "recent="); for (int i = 0; i < n_rec; i++) { if (i) *p++ = ','; p += fmt_int(p, rec_film[i]); } *p++ = '\n'; *p = 0; }
-    for (int i = 0; i < n_base && p < buf + NOVA_SCRATCH - 600; i++) { p = s_cat(p, "lutbase."); p = s_cat(p, base_name[i]); *p++ = '='; *p++ = (char)('0' + base_val[i]); *p++ = '\n'; *p = 0; }   /* card LUT bases */
+    if (n_rec > 0) { p = s_cat_raw(p, "recent="); for (int i = 0; i < n_rec; i++) { if (i) *p++ = ','; p += fmt_int(p, rec_film[i]); } *p++ = '\n'; *p = 0; }
+    for (int i = 0; i < n_base && p < buf + NOVA_SCRATCH - 600; i++) { p = s_cat_raw(p, "lutbase."); p = s_cat_raw(p, base_name[i]); *p++ = '='; *p++ = (char)('0' + base_val[i]); *p++ = '\n'; *p = 0; }   /* card LUT bases */
     if (comp_off) p = put_kv(p, "lutcomp", 0);
     p = s9_cfg_save(p);                                                  /* S9: options + My Menu (< 256 bytes) */
-    p = s_cat(p, "end\n");
+    p = s_cat_raw(p, "end\n");
     cfg.lut = lut_saved;                                                /* b28 */
     return (int)(p - buf);
 }
@@ -1472,7 +1479,7 @@ static void cfg_parse(char *buf)
     char lutname[24]; lutname[0] = 0;
     for (char *l = buf; *l;) {
         char *e = l; while (*e && *e != '=' && *e != '\n') e++;
-        if (*e == '=' && *l != '#') { int v = 0, neg = 0, digits = 0; char *q = e + 1; if (*q == '-') { neg = 1; q++; } while (*q >= '0' && *q <= '9') { v = v * 10 + (*q++ - '0'); digits++; } if (neg) v = -v;
+        if (*e == '=' && *l != '#') { int v = 0, neg = 0, digits = 0; char *q = e + 1; if (*q == '-') { neg = 1; q++; } while (*q >= '0' && *q <= '9') { v = v < 100000000 ? v * 10 + (*q - '0') : 1000000000; q++; digits++; } if (neg) v = -v;
             int kl = (int)(e - l), bad = !digits || (*q && *q != '\n' && *q != '\r');
             s9_cfg_line(l, kl, e + 1);                                   /* S9: */
 #define X(nm, lo, hi) if (keyeq(l, #nm, kl)) cfg.nm = (bad || v < (lo) || v > (hi)) ? cfg_def.nm : v;
@@ -1486,7 +1493,7 @@ static void cfg_parse(char *buf)
             if (kl == 9 && keyeq(l, "open_gate", 9) && !bad && v == 2) { cfg.open_gate = 0; cfg.c24 = 4; }
             if (keyeq(l, "lutname", kl)) { int k = 0; for (const char *r = e + 1; *r && *r != '\n' && *r != '\r' && k < 19; r++) lutname[k++] = *r; lutname[k] = 0; }
             if (kl == 8 && keyeq(l, "favfilm0", 8)) { film_fav0 = (unsigned char)(v != 0); }
-            if (kl == 7 && keyeq(l, "favfilm", 7)) { for (int i = 0; i < FILM_FAV_BYTES; i++) film_fav[i] = (unsigned char)((hexv(e[1 + i * 2]) << 4) | hexv(e[2 + i * 2])); }
+            if (kl == 7 && keyeq(l, "favfilm", 7)) { for (int i = 0; i < FILM_FAV_BYTES && e[1 + i * 2] > ' ' && e[2 + i * 2] > ' '; i++) film_fav[i] = (unsigned char)((hexv(e[1 + i * 2]) << 4) | hexv(e[2 + i * 2])); }
             if (kl == 6 && keyeq(l, "favlut", 6)) { n_lut_fav = 0; const char *r = e + 1;
                 while (*r && *r != '\n' && *r != '\r' && n_lut_fav < MAX_LUT_FAV) { int k = 0; while (*r && *r != '|' && *r != '\n' && *r != '\r' && k < 19) lut_fav[n_lut_fav][k++] = *r++; lut_fav[n_lut_fav][k] = 0; n_lut_fav++; if (*r == '|') r++; } }
             if (kl == 6 && keyeq(l, "recent", 6)) { n_rec = 0; const char *r = e + 1;
@@ -1561,11 +1568,11 @@ void feat_boot_apply(void)
     { void feat_cs_boot(void); feat_cs_boot(); void feat_vq_boot_check(void); feat_vq_boot_check(); }                        /* b21 (F.43): camera settings reloaded if they differ from the file */
     if (og_uv && (cfg.open_gate || cfg.c24 == 4)) og_uv_changed();
     { char *p = boot_note; int n = 0;
-      if (w_og && !cfg.open_gate) { p = s_cat(p, tr("Open gate")); n++; }
-      if (w_c24 && !cfg.c24) { if (n++) p = s_cat(p, ", "); p = s_cat(p, tr("4K 24p")); }
-      if (w_vq && !cfg.vq) { if (n++) p = s_cat(p, ", "); p = s_cat(p, tr("Hidden quality")); }
-      if (w_ss && !cfg.sscan) { if (n++) p = s_cat(p, ", "); p = s_cat(p, tr("Synchro Scan")); }
-      if (n) { s_cat(p, tr(": not restored (camera not set for it)")); feat_note(boot_note, 5000); } }
+      if (w_og && !cfg.open_gate) { p = s_catn(p, tr("Open gate"), boot_note + sizeof boot_note); n++; }
+      if (w_c24 && !cfg.c24) { if (n++) p = s_catn(p, ", ", boot_note + sizeof boot_note); p = s_catn(p, tr("4K 24p"), boot_note + sizeof boot_note); }
+      if (w_vq && !cfg.vq) { if (n++) p = s_catn(p, ", ", boot_note + sizeof boot_note); p = s_catn(p, tr("Hidden quality"), boot_note + sizeof boot_note); }
+      if (w_ss && !cfg.sscan) { if (n++) p = s_catn(p, ", ", boot_note + sizeof boot_note); p = s_catn(p, tr("Synchro Scan"), boot_note + sizeof boot_note); }
+      if (n) { s_catn(p, tr(": not restored (camera not set for it)"), boot_note + sizeof boot_note); feat_note(boot_note, 5000); } }
     if (cfg_load_result < 0) feat_note(tr("NOVA.CFG damaged: defaults used"), 4000);
     if (feat_grain_level() > 0) feat_grain_changed();                   /* stills grain: saved Grain setting / the film's default grain (as in YukinoWD nova-WD 1.0.5) */
 }
@@ -1664,6 +1671,6 @@ void feat_tick(u32 now, int open)
         { u32 tf = p_ticks(); int fx = c24_fix_poll(); step_max(5, tf);                      /* [video-fix 7] make our 24.00p file playable in camera */
           if (fx) { extern char c24_fix_path[], c24_fixed[]; const char *pp = fx > 0 ? c24_fixed : c24_fix_path; static char m[80]; m[0] = 0;
                     char *q = s_cat(m, fx > 0 ? "24.00p file marked playable: " : "24.00p playback mark FAILED: ");
-                    s_cat(q, pp + (pp[0] ? 8 : 0)); set_status(m); menu_toast(feat_status(), 4000); } }
+                    s_catn(q, pp + (pp[0] ? 8 : 0), m + sizeof m); set_status(m); menu_toast(feat_status(), 4000); } }
         sscan_poll(); ecm_poll(); }
 }

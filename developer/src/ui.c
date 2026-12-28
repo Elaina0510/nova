@@ -173,7 +173,7 @@ int ui_wrap(const font *f, const char *s, int x, int y, int w, int lh, u32 c, in
     s = tr(s);                                                          /* phase 4: wrap the translation, not the English */
     while (*s && lines < maxlines) {
         const char *e = s; while (*e && *e != ' ') e++;
-        char t[96]; int k = 0; for (int i = 0; i < n; i++) t[k++] = line[i]; if (n) t[k++] = ' '; for (int i = 0; i < (int)(e - s) && k < 94; i++) t[k++] = s[i]; t[k] = 0;
+        char t[96]; int k = 0; for (int i = 0; i < n; i++) t[k++] = line[i]; if (n && k < 94) t[k++] = ' '; for (int i = 0; i < (int)(e - s) && k < 94; i++) t[k++] = s[i]; t[k] = 0;
         if (n && g_textb_w(f, t, 0) > w) {
             line[n] = 0;
             if (lines == maxlines - 1) { for (int i = 0; i < k && i < 94; i++) line[i] = t[i]; line[k] = 0; if (centre) g_textb_cfit(f, x + w / 2, y + lines * lh, line, c, 0, w); else g_textb_fit(f, x, y + lines * lh, line, c, 0, w); return lines + 1; }

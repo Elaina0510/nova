@@ -19,7 +19,16 @@ theme T = { RGBA(16,16,19,246), RGB(24,24,28), RGB(30,30,35), RGB(48,48,56), RGB
 int menu_smooth = 1, ui_lut_strength = 100;
 int fmt_int(char *d, int v) { char t[12]; int n = 0, neg = v < 0; u32 u = neg ? (u32)-v : (u32)v; do { t[n++] = '0' + u % 10; u /= 10; } while (u); int k = 0; if (neg) d[k++] = '-'; while (n) d[k++] = t[--n]; d[k] = 0; return k; }
 int fmt_hex(char *d, u32 v, int digits) { for (int i = 0; i < digits; i++) { u32 x = (v >> (4 * (digits - 1 - i))) & 15; d[i] = x < 10 ? '0' + x : 'a' + x - 10; } d[digits] = 0; return digits; }
-char *s_cat(char *d, const char *s) { while (*d) d++; while ((*d = *s++)) d++; return d; }
+char *s_cat_raw(char *d, const char *s) { while (*d) d++; while ((*d = *s++)) d++; return d; }
+char *s_catn(char *d, const char *s, const char *end)
+{
+    while (d < end - 1 && *d) d++;
+    char *from = d;
+    while (*s && d < end - 1) *d++ = *s++;
+    if (*s && ((u8)*s & 0xc0) == 0x80) { while (d > from && ((u8)d[-1] & 0xc0) == 0x80) d--; if (d > from) d--; }
+    if (d < end) *d = 0;
+    return d;
+}
 static int s_has(const char *s, const char *w) { for (; s && *s; s++) { int i = 0; while (w[i] && s[i] && (s[i] | 32) == (w[i] | 32)) i++; if (!w[i]) return 1; } return 0; }
 static void upper(char *d, const char *s, int n) { g_upper(d, s, n); }   /* phase 4: translated first (gfx.c) */
 #define ABS(v) ((v) < 0 ? -(v) : (v))
@@ -117,14 +126,15 @@ static int lp_idx = -2, lp_want = -1; static u32 lp_t; static u32 lp_patch[24], 
 static const char *toast_pending;
 /* ---------------------------------------------------------------- helpers */
 static int selectable(const item *it) { return it && it->type != IT_HEADER; }
-static void value_text(const item *it, char *b)
+static void value_text_n(const item *it, char *b, const char *end)      /* end: at least 24 bytes after b */
 {
     b[0] = 0;
-    if (it->info) { const char *s = it->info(it); if (s) s_cat(b, s); return; }
-    if (it->type == IT_TOGGLE && it->val) s_cat(b, *it->val ? "On" : "Off");
-    else if (it->type == IT_CHOICE && it->val && it->choices) s_cat(b, it->choices[clampi(*it->val, 0, it->nch - 1)]);
-    else if (it->type == IT_INT && it->val) { if (*it->val > 0 && it->min < 0) s_cat(b, "+"); fmt_int(b + (b[0] ? 1 : 0), *it->val); if (it->unit) s_cat(b, it->unit); }
+    if (it->info) { const char *s = it->info(it); if (s) s_catn(b, s, end); return; }
+    if (it->type == IT_TOGGLE && it->val) s_catn(b, *it->val ? "On" : "Off", end);
+    else if (it->type == IT_CHOICE && it->val && it->choices) s_catn(b, it->choices[clampi(*it->val, 0, it->nch - 1)], end);
+    else if (it->type == IT_INT && it->val) { if (*it->val > 0 && it->min < 0) s_catn(b, "+", end); fmt_int(b + (b[0] ? 1 : 0), *it->val); if (it->unit) s_catn(b, it->unit, end); }
 }
+#define value_text(it, b) value_text_n((it), (b), (b) + sizeof(b) + 0 * sizeof(char[__builtin_types_compatible_p(__typeof__(b), char *) ? -1 : 1]))
 static void change(const item *it, int d)
 {
     if (!it || !it->val) return;
@@ -1053,20 +1063,20 @@ int menu_animating(void)
     return m;
 }
 /* ---------------------------------------------------------------- drawing: shared */
-static void pill_text(char *b)
+static void pill_text(char *b, const char *end)
 {
     b[0] = 0;
-    if (cfg.look > 0 && cfg.look <= look_count()) s_cat(b, film_name(cfg.look));
-    if (cfg.lut > 0 && cfg.lut <= n_luts) s_cat(b, b[0] ? "  +  LUT" : "LUT");
+    if (cfg.look > 0 && cfg.look <= look_count()) s_catn(b, film_name(cfg.look), end);
+    if (cfg.lut > 0 && cfg.lut <= n_luts) s_catn(b, b[0] ? "  +  LUT" : "LUT", end);
 }
 static void status(const char *title)
 {
-    char pill[48]; pill_text(pill);
+    char pill[48]; pill_text(pill, pill + sizeof pill);
     ui_topbar(title, sp > 0 || s9_ret != 0, 0, pill, pressed_id(), 1);
 }
 static void status_slim(const char *title, int peek)           /* shelf and detail: their own art row, same big buttons */
 {
-    char pill[48], t[24]; pill_text(pill); upper(t, title, sizeof t);
+    char pill[48], t[24]; pill_text(pill, pill + sizeof pill); upper(t, title, sizeof t);
     ui_topbar(t, sp > 0 || s9_ret != 0, 1, peek ? pill : 0, pressed_id(), peek);
 }
 static void icon_at(int ic, int cx, int cy, u32 c) { if (ic & 0x1000) ui_icon(ic & 0xfff, cx, cy, c); else if (ic >= 0 && ic < IC_COUNT) g_icon(icons_M, ic, cx - 14, cy - 14, c); }
@@ -1223,26 +1233,26 @@ static void draw_page(void)
     scrub_bubble();
 }
 /* ---------------------------------------------------------------- home */
-static const char *sect_sub(int i, char *b)
+static const char *sect_sub(int i, char *b, const char *end)
 {
     const section *s = &sects[i]; char t[48]; b[0] = 0;
-    if (s->kind == SK_SHELF) { if (cfg.look) { s_cat(b, film_name(cfg.look)); s_cat(b, tr(" loaded")); } else s_cat(b, tr("Camera style")); s_cat(b, "  ·  "); fmt_int(t, look_count() + 1); s_cat(b, t); s_cat(b, tr(" films on the shelf")); return b; }
-    if (s->kind == SK_LUT) { if (cfg.lut > 0 && cfg.lut <= n_luts) { s_cat(b, lut_name[cfg.lut - 1]); }
-        else { s_cat(b, tr("Off  ·  ")); fmt_int(t, n_luts); s_cat(b, t); s_cat(b, tr(" LUTs")); } return b; }
+    if (s->kind == SK_SHELF) { if (cfg.look) { s_catn(b, film_name(cfg.look), end); s_catn(b, tr(" loaded"), end); } else s_catn(b, tr("Camera style"), end); s_catn(b, "  ·  ", end); fmt_int(t, look_count() + 1); s_catn(b, t, end); s_catn(b, tr(" films on the shelf"), end); return b; }
+    if (s->kind == SK_LUT) { if (cfg.lut > 0 && cfg.lut <= n_luts) { s_catn(b, lut_name[cfg.lut - 1], end); }
+        else { s_catn(b, tr("Off  ·  "), end); fmt_int(t, n_luts); s_catn(b, t, end); s_catn(b, tr(" LUTs"), end); } return b; }
     if (s->ntabs == 1 && s_has(s->title, "colour & fx")) {
         int hsl_on = mixer_active() || hsl_luma_active();
         int fx_on = (still_border != 0) || (still_date != 0) || (still_glow != 0);
-        if (hsl_on && fx_on) s_cat(b, tr("HSL  ·  Still FX"));
-        else if (hsl_on) s_cat(b, "HSL");
-        else if (fx_on) s_cat(b, tr("Still FX active"));
-        else if (s->sub) s_cat(b, s->sub);
+        if (hsl_on && fx_on) s_catn(b, tr("HSL  ·  Still FX"), end);
+        else if (hsl_on) s_catn(b, "HSL", end);
+        else if (fx_on) s_catn(b, tr("Still FX active"), end);
+        else if (s->sub) s_catn(b, s->sub, end);
         return b;
     }
     int k = 0;                                                        /* what is switched on here */
     for (int j = 0; j < s->ntabs && k < 2; j++) { const page *p = g_tabs[s->tabs[j]];
         for (int q = 0; q < p->n && k < 2; q++) { const item *it = &p->items[q]; if (!it->val || (it->flags & FL_RESEARCH)) continue;
-            if (it->type == IT_TOGGLE && *it->val) { s_cat(b, k ? "  ·  " : ""); s_cat(b, tr(it->label)); k++; } } }
-    if (!k && s->sub) s_cat(b, s->sub);
+            if (it->type == IT_TOGGLE && *it->val) { s_catn(b, k ? "  ·  " : "", end); s_catn(b, tr(it->label), end); k++; } } }
+    if (!k && s->sub) s_catn(b, s->sub, end);
     return b;
 }
 static void home_tile(int i, int focus, int pressed)
@@ -1255,7 +1265,7 @@ static void home_tile(int i, int focus, int pressed)
     int on = (s->kind == SK_LUT && cfg.lut > 0) || (s->ntabs == 1 && s_has(s->title, "colour & fx") && (mixer_active() || hsl_luma_active() || still_border || still_date || still_glow));
     icon_at(s->icon, x + 32, y + 32, focus || on ? C_ACCENT : C_TEXT2);
     if (on) g_disc((x + w - 22) * 256, (y + 22) * 256, 5 * 256, C_ACCENT);
-    sect_sub(i, b);
+    sect_sub(i, b, b + sizeof b);
     if (g_textb_w(&F_MDB, s->title, 0) > w - 30) ui_wrap(&F_MDB, s->title, x + 18, y + h - 42, w - 30, 24, C_TEXT, 0, 2);   /* narrow tile: the title on two lines */
     else { g_textb_fit(&F_MDB, x + 18, y + h - 36, s->title, C_TEXT, 0, w - 30); g_textb_fit(&F_XS, x + 18, y + h - 15, b, C_TEXT3, 8, w - 30); }
     if (focus) g_rframe(x - 3, y - 3, w + 6, h + 6, 19, 2, C_ACCENT);
@@ -1300,7 +1310,7 @@ static void draw_home(void)
     if (!touch_mode) { hint h[] = { { "<>", "Move", K_RIGHT }, { "^v", "Move", K_DOWN }, { "SET", "Open", K_MENU }, { "AF", (cfg.look || cfg.lut) ? "Unload" : (feat_looks_can_restore() ? "Restore" : "Unload"), K_AFAE }, { "Fn2", "Close", K_FN2 }, { "DISP", "Peek", K_DISP } }; ui_hints(h, 6); }
 }
 /* ---------------------------------------------------------------- Live LUT */
-static const char *lut_src(int i) { return lut_group[i] == N_LUT_GROUPS - 1 ? "Card" : LUT_GROUP[lut_group[i]]; }
+static const char *lut_src(int i) { return lut_group[i] >= N_LUT_GROUPS - 1 ? "Card" : LUT_GROUP[lut_group[i]]; }
 static void lrow(int i, int y, int sel)
 {
     int h = L.h[i], rx = P_X + P_W - 18, lx = P_X + 20, cy = y + h / 2; char b[48], c[24];

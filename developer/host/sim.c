@@ -128,7 +128,7 @@ static hud_stats sim_hs; int hud_installed(void) { return 1; }
 const hud_stats *hud_get_stats(void) { sim_hs.presents++; return &sim_hs; }
 static void hud_preview(void)
 {
-    char t[80]; int k = feat_chip_text(t);
+    char t[FEAT_CHIP_TEXT]; int k = feat_chip_text(t);
     int bx = ((k & 0xff) == 5 || (k & 0xff) == 6) ? 272 : 208, by = bx == 272 ? 48 : 120;   /* b19: start-up chip at top centre */
     if (k) { g_target(spr, 0, 0, 176, 28, 176); feat_draw_chip(176, 28, t, k); blit(bx, by, 176, 28); }   /* the camera's chip slot: 176 x 28 */
     int a, b, kind = feat_guide_lines(40, 0, 680, 480, &a, &b); u32 c = feat_guide_colour();

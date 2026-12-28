@@ -141,7 +141,7 @@ static const char *parse_int(const char *p, int *out)
     if (*p == '-') { neg = 1; p++; }
     else if (*p == '+') p++;
     while (*p >= '0' && *p <= '9') {
-        v = v * 10 + (*p - '0');
+        v = v < 100000000 ? v * 10 + (*p - '0') : 1000000000;
         p++; any = 1;
     }
     if (!any) return 0;

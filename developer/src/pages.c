@@ -25,7 +25,7 @@ static int wrap(const char *s, int x, int y, int w, u32 c)
     char line[64]; int n = 0, lines = 0; s = tr(s);
     while (*s) {
         const char *e = s; while (*e && *e != ' ') e++;
-        int wl = (int)(e - s); char t[64]; int k = 0; for (int i = 0; i < n; i++) t[k++] = line[i]; if (n) t[k++] = ' '; for (int i = 0; i < wl && k < 62; i++) t[k++] = s[i]; t[k] = 0;
+        int wl = (int)(e - s); char t[64]; int k = 0; for (int i = 0; i < n; i++) t[k++] = line[i]; if (n && k < 62) t[k++] = ' '; for (int i = 0; i < wl && k < 62; i++) t[k++] = s[i]; t[k] = 0;
         if (n && g_text_w(&F_SMALL, t) > w) { line[n] = 0; g_text(&F_SMALL, x, y + lines * 19, line, c); lines++; n = 0; continue; }
         for (int i = 0; i < k; i++) line[i] = t[i]; n = k; s = *e ? e + 1 : e;
     }
@@ -350,7 +350,7 @@ static const char *const VQN[] = {"Camera menu", "FHD 60p 200M ALL-I", "FHD 30p 
 static const char *const C24[] = {"Off", "24.00p (crop)", "23.98p full width", "24.00p full width", "16:9 wide"};
 static void sscan_changed(const item *it) { (void)it; feat_apply_sscan(); menu_toast(feat_status(), 1800); }
 static void sscan_hz_changed(const item *it) { (void)it; if (cfg.sscan) feat_apply_sscan(); }
-static const char *inf_sshz(const item *it) { (void)it; static char b[20]; b[0] = 0; char *p = b + fmt_int(b, cfg.sscan_hz / 100); *p++ = '.'; *p++ = (char)('0' + cfg.sscan_hz / 10 % 10); *p++ = (char)('0' + cfg.sscan_hz % 10); *p = 0; s_cat(p, " Hz"); return b; }
+static const char *inf_sshz(const item *it) { (void)it; static char b[20]; b[0] = 0; char *p = b + fmt_int(b, cfg.sscan_hz / 100); *p++ = '.'; *p++ = (char)('0' + cfg.sscan_hz / 10 % 10); *p++ = (char)('0' + cfg.sscan_hz % 10); *p = 0; s_cat_raw(p, " Hz"); return b; }
 extern int og_uv; void og_uv_changed(void);
 static void uv_changed(const item *it) { (void)it; og_uv_changed(); }
 static const item it_video[] = {
