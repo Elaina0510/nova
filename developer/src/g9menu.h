@@ -24,14 +24,14 @@ void g9p_remove_all(void);
 const char *g9p_status(void);
 
 /* handlers + sub-pages referenced from pages.c */
-void g9p_ae_changed(item *it);
-void g9p_night_changed(item *it);
+void g9p_ae_changed(const item *it);
+void g9p_night_changed(const item *it);
 extern const page g9p_pg_eo, g9p_pg_night, g9p_pg_afscope, g9p_pg_fn, g9p_pg_camset;
 extern const char *const G9P_MINSS[]; extern const char *const G9P_ISOLO[]; extern const char *const G9P_ISOHI[];
 #define G9P_N_MINSS 44
 #define G9P_N_ISOLO 17
 #define G9P_N_ISOHI 23
-const char *g9p_inf_night(item *it); const char *g9p_inf_fn(item *it);
+const char *g9p_inf_night(const item *it); const char *g9p_inf_fn(const item *it);
 
 /* rows spliced into pages.c (one line per page) */
 #define G9P_EXPO_ITEMS \

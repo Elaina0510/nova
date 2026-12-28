@@ -71,7 +71,12 @@ og_disp_tramp:                      @ replaces strd r6, r7, [sp] in disp size/as
     .thumb_func
 og_disp_height_tramp:               @ replaces movw r1,#0x1020 in disp size helper; skips mov r0,fp (0xf97d8)
     push {r4, lr}
-    bl og_43_active_v13
+    bl og_disp_kind169              @ v6: kind 8 (16:9 full width) -> (4592, 2584)
+    cbz r0, 3f
+    movw r1, #0x11f0
+    movw r0, #0x0a18
+    b 2f
+3:  bl og_43_active_v13
     movw r1, #0x1020
     cbz r0, 1f
     movw r0, #0x0c18
@@ -82,3 +87,17 @@ og_disp_height_tramp:               @ replaces movw r1,#0x1020 in disp size help
     pop {r4, lr}
     bx ip
     .align 2
+
+    .global lens_tramp
+    .thumb_func
+lens_tramp:                         @ replaces "b.w 0x2676d8" at 0x268668 (v1.2 -> 0x2686ec v1.3)
+    push {r0, r1, r2, r3, lr}
+    bl snap_lens_hook_step
+    pop {r0, r1, r2, r3, lr}
+    push {r4, lr}
+    ldr ip, lens_back
+    blx ip
+    bl snap_lens_hook_after
+    pop {r4, pc}
+    .align 2
+lens_back: .word 0x2676d9

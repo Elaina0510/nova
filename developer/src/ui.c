@@ -24,10 +24,17 @@ int spring_step(spring *s, int target, int dt, int hz100, int zeta100)
 {
     int w = 6434 * hz100 / 100;                             /* 2 pi hz, 1/1024 */
     long long w2 = (long long)w * w; int dmp = 2 * zeta100 * w / 100;   /* 1/2^20, 1/1024 */
+    /* A long list asks for jumps of tens of thousands of 16.16 px: the integrator's int velocity cannot carry that
+     * (the acceleration term alone overflows), and the spring used to stop half way and stay there. Anything past
+     * 2,048 px starts from there instead: the cut is invisible at that speed, and no other spring is ever this far. */
+    if ((long long)target - s->x > (1 << 27)) { s->x = target - (1 << 27); s->v = 0; }
+    else if ((long long)target - s->x < -(1 << 27)) { s->x = target + (1 << 27); s->v = 0; }
     while (dt > 0) {
         int h = dt > 8 ? 8 : dt, hk = h * 65536 / 1000;      /* step in seconds, 1/65536 */
         long long a = ((w2 * (long long)(target - s->x)) >> 20) - (((long long)dmp * s->v) >> 10);
-        s->v += (int)((a * hk) >> 16);
+        long long dv = (a * hk) >> 16;
+        if (dv > (1 << 30)) dv = 1 << 30; else if (dv < -(1 << 30)) dv = -(1 << 30);
+        s->v += (int)dv;
         s->x += (int)(((long long)s->v * hk) >> 16);
         dt -= 8;
     }
@@ -162,10 +169,11 @@ int ui_wrap(const font *f, const char *s, int x, int y, int w, int lh, u32 c, in
 {
     char line[96]; int n = 0, lines = 0;
     if (!s) return 0;
+    { int r0, r1; if (g_rows(&r0, &r1) && (y + maxlines * lh < r0 || y - lh > r1)) return 0; }   /* b30: whole block outside this band */
     s = tr(s);                                                          /* phase 4: wrap the translation, not the English */
     while (*s && lines < maxlines) {
         const char *e = s; while (*e && *e != ' ') e++;
-        char t[96]; int k = 0; for (int i = 0; i < n; i++) t[k++] = line[i]; if (n) t[k++] = ' '; for (int i = 0; i < (int)(e - s) && k < 94; i++) t[k++] = s[i]; t[k] = 0;
+        char t[96]; int k = 0; for (int i = 0; i < n; i++) t[k++] = line[i]; if (n && k < 94) t[k++] = ' '; for (int i = 0; i < (int)(e - s) && k < 94; i++) t[k++] = s[i]; t[k] = 0;
         if (n && g_textb_w(f, t, 0) > w) {
             line[n] = 0;
             if (lines == maxlines - 1) { for (int i = 0; i < k && i < 94; i++) line[i] = t[i]; line[k] = 0; if (centre) g_textb_cfit(f, x + w / 2, y + lines * lh, line, c, 0, w); else g_textb_fit(f, x, y + lines * lh, line, c, 0, w); return lines + 1; }

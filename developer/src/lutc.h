@@ -19,3 +19,5 @@ void lut9_identity(lu8 *dst);
 int  lut9_luma_q4(const lu8 *t, int y);
 /* apply t to one 8-bit full-range BT.601 YCbCr pixel (previews) */
 void lut9_apply_ycc(const lu8 *t, int y, int cb, int cr, int *oy, int *ocb, int *ocr);
+/* in-place 8-band HSL luminance shift (-50..50 per band: R,O,Y,G,C,B,V,M) on a 9x9x9 table */
+void lut9_apply_hsl_luma(lu8 *t, const int luma[8]);

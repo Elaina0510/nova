@@ -286,11 +286,16 @@ void disp_poll(u32 now)
             state = DISP_RELEASING; DMB(); wait_gui();
             u32 f = F;
             /* no GPU sync from this task: clear our pixels (transparent) instead of copying a frame that may be half drawn */
-            for (int y = 0; y < SCR_H; y++) { p_memset((void *)(f + (u32)y * OSD_STRIDE), 0, SCR_W * 4); dcache_clean((void *)(f + (u32)y * OSD_STRIDE), SCR_W * 4); }
-            hud_buffer_lost(f);
+            /* f == 0: a present arrived just as the timeout ran out and the GUI task finished the release while we waited
+             * for it (disp_swap_post: F = 0). Nothing of ours is left on screen then; clearing "the buffer at 0" would zero
+             * 480 rows from address 0 upwards, through the firmware's code. Same guard as disp_reset. */
+            if (f) {
+                for (int y = 0; y < SCR_H; y++) { p_memset((void *)(f + (u32)y * OSD_STRIDE), 0, SCR_W * 4); dcache_clean((void *)(f + (u32)y * OSD_STRIDE), SCR_W * 4); }
+                hud_buffer_lost(f);
+                DS.release_timeouts++; DS.releases++;
+            }
             F = 0; rel_req = DISP_REL_NONE; DMB(); state = DISP_STOCK; DMB();
             vis_reapply_all();
-            DS.release_timeouts++; DS.releases++;
         }
     }
 }

@@ -59,6 +59,10 @@ const glyph *i18n_glyph(const font *f, unsigned cp, const u8 **blob)
     }
     return 0;
 }
+/* b34: a pack whose advance is constant per font does not need to be looked up just to measure a line. The packs of
+ * NOVALANG.BIN live in RAM, so only the Chinese engine overrides this (cn_hooks.c); here it is always "measure the
+ * normal way". */
+int i18n_adv16(const font *f, unsigned cp) { (void)f; (void)cp; return 0; }
 /* ---- loading ---- */
 static const char LANG_PATH[] = "a:\\NOVALANG.BIN";
 #ifdef __arm__
@@ -84,12 +88,28 @@ static int load(int li)                                 /* 0 = ok; English needs
         if (!off) r = -3;
         else if (size > al || size < 16) r = -4;            /* does not fit the free RAM (NOVA.BIN builds have less than the payload) */
         else if (p_fseek(off) == 0 && p_fread(A, size) == (int)size && A[0] == 'L' && A[1] == 'B' && A[2] == 'L' && A[3] == 'K') {
-            u32 ns = rd32(A + 4), np = rd32(A + 8), sb = rd32(A + 12); const u8 *q = A + 16;
-            ents = (const ent_t *)q; q += ns * 8; pool = (const char *)q; q += (sb + 3) & ~3u;
-            for (u32 i = 0; i < np && i < I18N_NFONTS; i++) {
-                pack_t *p = &packs[i]; p->n = rd32(q); p->blob = rd32(q + 4); q += 8;
-                p->cp = (const u16 *)q; q += (p->n * 2 + 3) & ~3u; p->g = (const glyph *)q; q += p->n * sizeof(glyph); p->data = q; q += (p->blob + 3) & ~3u;
+            u32 ns = rd32(A + 4), np = rd32(A + 8), sb = rd32(A + 12), at = 16, bad = 0;
+            if (ns > (size - at) / 8) bad = 1; else { ents = (const ent_t *)(A + at); at += ns * 8; }
+            if (!bad && (!sb || sb > size - at || A[at + sb - 1])) bad = 1;
+            if (!bad) { pool = (const char *)(A + at); at += (sb + 3) & ~3u; for (u32 i = 0; i < ns; i++) if (ents[i].off >= sb || (ents[i].off && pool[ents[i].off - 1])) bad = 1;
+                for (u32 i = 0; i < sb && !bad; ) {                 /* whole UTF-8 characters only: the text code steps by the first byte */
+                    u8 c = (u8)pool[i++]; int k = c < 0x80 ? 0 : c >= 0xc2 && c < 0xe0 ? 1 : c >= 0xe0 && c < 0xf0 ? 2 : c >= 0xf0 && c < 0xf5 ? 3 : -1;
+                    if (k < 0) bad = 1; while (k-- > 0) if (i >= sb || ((u8)pool[i++] & 0xc0) != 0x80) { bad = 1; break; }
+                } }
+            for (u32 i = 0; !bad && i < np && i < I18N_NFONTS; i++) {
+                pack_t *p = &packs[i]; if (at > size || size - at < 8) { bad = 1; break; }
+                u32 n = rd32(A + at), bl = rd32(A + at + 4); at += 8;
+                if (n > (size - at) / (2 + sizeof(glyph))) { bad = 1; break; }
+                p->cp = (const u16 *)(A + at); at += (n * 2 + 3) & ~3u; if (at > size || n * sizeof(glyph) > size - at) { bad = 1; break; }
+                p->g = (const glyph *)(A + at); at += n * (u32)sizeof(glyph); if (bl > size - at) { bad = 1; break; }
+                p->data = A + at; at += (bl + 3) & ~3u;
+                for (u32 k = 0; k < n && !bad; k++) {             /* every run of every glyph stays inside the blob */
+                    u32 o = p->g[k].off, need = (u32)p->g[k].w * p->g[k].h, got = 0;
+                    while (got < need) { if (o >= bl) { bad = 1; break; } u32 b = p->data[o++]; got += b & 0x80 ? (b & 0x7f) + 1 : (b >> 4) + 1; }
+                }
+                p->n = n; p->blob = bl;
             }
+            const u8 *q = bad ? A + size + 1 : A + (at < size ? at : size);
             if ((u32)(q - A) <= size) { nents = ns; loaded = li; i18n_stats[2] = ns; i18n_stats[4] = size; r = 0; }
             else { for (int i = 0; i < I18N_NFONTS; i++) packs[i].n = 0; ents = 0; r = -5; }
         }

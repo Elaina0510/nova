@@ -35,22 +35,22 @@ if [ -z "$NOVA_GEN13" ] && [ -f "${GX80_ROOT:-..}/decrypted_v12/program.plaintex
   $PY tools/mksites.py . > src/unhook_tab.inc.new 2>/dev/null || { echo "mksites refused: see $PY tools/mksites.py ."; rm -f src/unhook_tab.inc.new; exit 2; }
   mv src/unhook_tab.inc.new src/unhook_tab.inc; fi
 FWDEF="-DNOVA_FW=$FW"; mkdir -p out out/test
-CF="--target=armv7a-none-eabi -mthumb -mcpu=cortex-a7 -mfloat-abi=soft -O3 -ffreestanding -fno-builtin -nostdlib -fno-unwind-tables -fno-asynchronous-unwind-tables -fno-pic -mno-unaligned-access -ffunction-sections -fdata-sections -I$SDK -Isrc -Wall -Wno-misleading-indentation -Wno-parentheses -Wno-unused-function $FWDEF"
+CF="--target=armv7a-none-eabi -mthumb -mcpu=cortex-a7 -mfloat-abi=soft -Os -ffreestanding -fno-builtin -nostdlib -fno-unwind-tables -fno-asynchronous-unwind-tables -fno-pic -mno-unaligned-access -ffunction-sections -fdata-sections -I$SDK -Isrc -Wall -Wno-misleading-indentation -Wno-parentheses -Wno-unused-function $FWDEF"
 # S9 (build 3): the S9-style menu (s9menu + natmenu, built -Os) is always in; theme2 keeps its full 120 KiB pool in FAR.
 # S9=0 builds without it (+ -DNOVA_NO_S9 no-op stubs), for comparison only.
-S9=${S9:-1}; LIST="fw gfx menu pages feat looks assets lut3d native theme2 opengate cube ui can filmdb pstyle hud disp ovl lutc grain g9grain monograin expo usbcam g9menu g9_ae g9_night g9_camset g9_afscope g9_fnx g9_rating g9_folder i18n"
+S9=${S9:-1}; LIST="fw gfx menu pages feat looks assets lut3d native theme2 opengate cube ui can filmdb pstyle hud disp ovl lutc grain g9grain monograin expo usbcam g9menu g9_ae g9_night g9_camset g9_afscope g9_fnx g9_rating g9_folder i18n snap"
 if [ "$S9" = 1 ]; then LIST="$LIST s9menu natmenu"; fi
 # emulator entry points (test flavour only): kept although nothing in NOVA calls them
 TESTSYMS="menu_test_screen menu_test_sel menu_test_select menu_test_row_y s9_test_find s9_test_find_nat s9_test_force_state s9_test_label s9_test_value s9_test_misc s9_state s9_goto menu_goto_tab hud_get_stats hud_set_sync hud_remove hud_rect_free cinelike_current_style hud_menu_frame_copies theme2_patched_words theme2_font_state hud_hidden_reason feat_sscan_text feat_webcam_text feat_film_table nova_look_size"
 one() {   # $1 = flavour (release|test), $2 = output dir
   T=$(mktemp -d -p .); FX=""; LU=""
   if [ "$1" = test ]; then FX="-DNOVA_TEST"; for s in $TESTSYMS; do LU="$LU -u $s"; done; fi
-  for f in $LIST; do X=""; if [ "$S9" = 1 ]; then case $f in s9menu|natmenu) X="-Os";; esac; else case $f in fw|menu|pages|feat) X="-DNOVA_NO_S9";; esac; fi
+  for f in $LIST; do X=""; if [ "$S9" = 1 ]; then case $f in gfx|lut3d|lutc|grain|g9grain|monograin) X="-O3";; esac; else case $f in fw|menu|pages|feat) X="-DNOVA_NO_S9";; esac; fi
     [ -f src/$f.c ] && clang $CF $FX $X -c src/$f.c -o $T/$f.o & done; wait
   clang $CF $FX -c src/tramp.S -o $T/tramp.o
   ld.lld -T nova.ld --defsym=NOVA_BASE=$BASE --gc-sections $LU $T/*.o -o $T/nova.elf
   llvm-objcopy -O binary $T/nova.elf $2/NOVA.BIN; llvm-nm $T/nova.elf | sort > $2/nova.sym
-  if llvm-nm -u $T/nova.elf | grep -q .; then echo "UNDEFINED SYMBOLS ($1):"; llvm-nm -u $T/nova.elf; exit 1; fi
+  if llvm-nm -u $T/nova.elf | grep -q ' U '; then echo "UNDEFINED SYMBOLS ($1):"; llvm-nm -u $T/nova.elf | grep ' U '; exit 1; fi
   # standalone variant: NOVA as the loader payload itself (GXLD header, linked at 0x800000), with the USB mailbox built in
   FWX=""; if [ "$S9" != 1 ]; then FWX="-DNOVA_NO_S9"; fi   # S9:
   clang $CF $FX $FWX -DNOVA_PAYLOAD -c src/fw.c -o $T/fw.o

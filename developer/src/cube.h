@@ -56,4 +56,8 @@ void cube_path(char *dst, const char *name);
 /* Display name: name without extension, at most 8 chars + NUL (dst >= 9 bytes). */
 void cube_display_name(char *dst, const char *name);
 
+/* Single-pass root directory scan returning bitmasks (bit i = 1..16 for LUTii.GX3, 1..12 for LOOKii.GXL).
+ * Returns 0 on success (at least one root entry seen), <0 on fallback (caller probes all slots). */
+int cube_root_masks(u32 *gx3_mask, u32 *gxl_mask);
+
 #endif

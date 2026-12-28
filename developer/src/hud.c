@@ -137,6 +137,8 @@ static void compose_in(hud_elem *e, u32 fb, int b, u32 now)
     if (!show) return;
     int o = owner(e, fb, b, e->x, e->y, e->w, e->h);
     if (o == OWN_NATIVE) { e->yield_until = now + 250; e->n_yield++; ST.yields++; e->bw[b] = 0; return; }
+    if (o == OWN_OURS && !e->bunk[b] && e->bw[b] == e->w && e->bh[b] == e->h
+        && e->bx[b] == e->x && e->by[b] == e->y && e->bseq[b] == e->seq) return;   /* unchanged pixels already verified in buffer */
     u32 k = e->pub & 1; const u32 *s = e->spr[k];
     u32 sq = e->seq;
     u32 any = 0, hs = rows_write(fb, e->x, e->y, e->w, 0, e->h, e->solid ? 0 : s, HASH0, &any, e->solid);
@@ -219,14 +221,9 @@ static void cut(hud_elem *e, int b)        /* a swap interrupted our write into 
     e->bx[b] = e->x; e->by[b] = e->y; e->bw[b] = e->w; e->bh[b] = e->h; e->bunk[b] = 1; e->bseq[b] = 0;
     lock_rel(); irq_restore(irq);
 }
-static void task_write(hud_elem *e, u32 now)
+static void task_write(hud_elem *e, u32 now, u32 fb, int b, int hidden, u32 s0)
 {
-    u32 fb = osd_front(); if (!fb) return;
-    if ((p_peek32(SHADOW_D) & ~0x10000000u) != fb) { ST.front_mismatch++; return; }   /* scan-out is not where we think: write nothing */
-    int b = bufidx(fb);
-    int show = e->want && e->placed && !hidden_reason_now() && (int)(now - e->yield_until) >= 0;
-    u32 s0 = swaps;
-    if (hook_busy) return;                                               /* the hook will (re)compose this frame */
+    int show = e->want && e->placed && !hidden && (int)(now - e->yield_until) >= 0;
     /* 1. erase a stale rect of ours in the front buffer (moved / hidden) */
     if (e->bw[b] && (!show || e->bx[b] != e->x || e->by[b] != e->y || e->bw[b] != e->w || e->bh[b] != e->h)) {
         u32 irq; if (!task_lock(&irq)) return;
@@ -444,6 +441,7 @@ void hud_tick(u32 now)
     if (!installed) return;
     int st = hud_style();
     if (st != cur_style) { cur_style = st; hud_layout(); }
+    int any_active = 0;
     for (int i = 0; i < n_elem; i++) {
         hud_elem *e = &E[i];
         if (e->dirty && e->want && e->draw) {                            /* render into the unpublished sprite buffer */
@@ -451,7 +449,18 @@ void hud_tick(u32 now)
             e->draw(e, e->spr[k], e->w, e->h, e->user);
             DMB(); e->pub = k; e->seq++; DMB(); e->dirty = 0;
         }
-        task_write(e, now);
+        if (e->want || e->bw[0] || e->bw[1]) any_active = 1;
+    }
+    if (!any_active || hook_busy) return;                                /* nothing visible or left on screen; or swap hook active */
+    u32 fb = osd_front(); if (!fb) return;
+    if ((p_peek32(SHADOW_D) & ~0x10000000u) != fb) { ST.front_mismatch++; return; }   /* scan-out is not where we think: write nothing */
+    int b = bufidx(fb), hidden = hidden_reason_now();
+    u32 s0 = swaps;
+    for (int i = 0; i < n_elem; i++) {
+        hud_elem *e = &E[i];
+        if (!e->want && !e->bw[b]) continue;
+        task_write(e, now, fb, b, hidden, s0);
+        if (swaps != s0 || hook_busy) return;
     }
 }
 
