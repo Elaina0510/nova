@@ -56,3 +56,17 @@ touch_tramp:                        @ replaces "bl 0x3700f6" at 0x182408 (task 1
     pop {r4, pc}
     .align 2
 touch_fn: .word 0x3700f7
+
+    .global lens_tramp
+    .thumb_func
+lens_tramp:                         @ replaces "b.w 0x2676d8" at 0x268668 (v1.2 -> 0x2686ec v1.3)
+    push {r0, r1, r2, r3, lr}
+    bl snap_lens_hook_step
+    pop {r0, r1, r2, r3, lr}
+    push {r4, lr}
+    ldr ip, lens_back
+    blx ip
+    bl snap_lens_hook_after
+    pop {r4, pc}
+    .align 2
+lens_back: .word 0x2676d9

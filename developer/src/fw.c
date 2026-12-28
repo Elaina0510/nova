@@ -16,6 +16,7 @@
 #include "boot.h"
 #include "i18n.h"
 #include "unhook.h"                                /* b18: warm-restart journal + unhook */
+#include "snap.h"
 int ovl_init(void); void ovl_tick(u32 now); void ovl_menu(int open); void ovl_band_claim(void); int ovl_ready(void);
 void pages_init(void);
 #define OSD0 0x0564cd00u
@@ -201,6 +202,7 @@ void key_after(u32 *ks)
     if (++S.heartbeat > 150) { S.open = 0; wait_release = 0; hold_scans = 0; replay_scans = 0; nova_block_flip = 0; inject_mask = 0;   /* our task is not running: stay out of the way */
         disp_task_dead(); hud_suspend(1); return; }                                        /* night 4: the GUI task gives the screen back at its next swap; the HUD erases our pixels */
     g9_fnx_key_filter(ks, g9_fn_hold_mask); raw = ks[0];   /* G9P: map/g9-ports.md §0.1 (operation lock, key pulses, hold release) */
+    snap_key_filter(ks); raw = ks[0];                      /* Snap Focus: Full Press Snap key filter */
     u32 ck = COMBO_KEY[cfg.open_combo > 2 ? 0 : cfg.open_combo];
     if (S.open) {
         u32 pressed = raw & ~prev_raw;

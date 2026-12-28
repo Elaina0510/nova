@@ -5,6 +5,7 @@
 #include "lutgroups.h"
 #include "g9menu.h"   /* G9P */
 #include "i18n.h"
+#include "snap.h"
 #define N(a) (int)(sizeof(a) / sizeof(a[0]))
 #ifndef NOVA_VERSION
 #define NOVA_VERSION "slim 1"
@@ -210,6 +211,7 @@ static item it_expo[] = {
 };
 static item it_focus[] = {
  G9P_FOCUS_ITEMS,   /* G9P */
+ {"Snap focus", IT_SUB, FL_EXP, IC_BOLT, 0, 0,0, 0,0,0,0, 0, &pg_snap, "GR-style preset distance focus with per-lens calibration and live DOF", snap_inf_summary},
 };
 static void camui_changed(item *it) { (void)it; feat_apply_camui(); menu_toast(feat_status(), 2000); }
 static const char *const CAMACC[] = {"Stock", "S9 colours", "+ flat images", "+ black background", "+ typeface", "Full S9 (rows)"};
